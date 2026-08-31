@@ -1,0 +1,39 @@
+# ClusterIssuer for the DevSecOps platform.
+#
+# The Helm chart (charts/securepipeline) references this issuer via the
+# `ingress.annotations.cert-manager.io/cluster-issuer: letsencrypt-prod`
+# value, so this MUST be applied before anything TLS-bound requests a cert.
+#
+# Options:
+#   - HTTP-01 challenge (default below) requires nginx-ingress-controller installed.
+#   - For DNS-01, swap the solver below for your provider (route53, cloudflare, ...).
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-prod
+spec:
+  acme:
+    server: https://acme-v02.api.letsencrypt.org/directory
+    email: devsecops@example.com # TODO: set a real ops email
+    privateKeySecretRef:
+      name: letsencrypt-prod-account-key
+    solvers:
+      - http01:
+          ingress:
+            class: nginx
+---
+# Non-staging copy for smoke tests (higher rate limits than production).
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-staging
+spec:
+  acme:
+    server: https://acme-staging-v02.api.letsencrypt.org/directory
+    email: devsecops@example.com
+    privateKeySecretRef:
+      name: letsencrypt-staging-account-key
+    solvers:
+      - http01:
+          ingress:
+            class: nginx
