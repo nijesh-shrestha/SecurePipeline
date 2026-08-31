@@ -1,18 +1,36 @@
-# Agent Service Dockerfile
+# --------------------------------
+# Builder: assemble Python runtime + deps into a venv so it's portable
+# across users. (`pip install --user` would land deps under /root/.local,
+# which a non-root runner can't import.)
+# --------------------------------
 FROM python:3.11-slim AS builder
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
 WORKDIR /app
-RUN pip install poetry
-COPY pyproject.toml poetry.lock ./
-RUN poetry config virtualenvs.create false && poetry install --no-dev
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
 
-COPY . .
-
+# --------------------------------
+# Runner: minimal runtime image
+# --------------------------------
 FROM python:3.11-slim AS runner
 WORKDIR /app
-ENV PYTHONUNBUFFERED=1
-RUN addgroup --system --gid 1001 python && \
-    adduser --system --uid 1001 pythonuser
-COPY --from=builder /app /app
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PATH="/opt/venv/bin:$PATH"
+
+# Healthcheck tooling (compose/helm readiness probes use wget/http)
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends wget \
+    && rm -rf /var/lib/apt/lists/*
+
+# Non-root user per least-privilege
+RUN addgroup --system --gid 1001 python \
+    && adduser --system --uid 1001 --ingroup python pythonuser
+
+COPY --from=builder /opt/venv /opt/venv
+COPY app ./app
+
 USER pythonuser
 EXPOSE 8000
 CMD ["python", "-m", "app.main"]
