@@ -1,0 +1,40 @@
+{{- if .Values.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "securepipeline.fullname" . }}-ingress
+  labels:
+    {{- include "securepipeline.labels" . | nindent 4 }}
+  annotations:
+    {{- toYaml .Values.ingress.annotations | nindent 4 }}
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - {{ .Values.gateway.ingress.host }}
+      secretName: {{ .Values.gateway.ingress.tlsSecret }}
+    - hosts:
+        - {{ .Values.web.ingress.host }}
+      secretName: {{ .Values.web.ingress.tlsSecret }}
+  rules:
+    - host: {{ .Values.gateway.ingress.host }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "securepipeline.fullname" . }}-gateway
+                port:
+                  name: http
+    - host: {{ .Values.web.ingress.host }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "securepipeline.fullname" . }}-web
+                port:
+                  name: http
+{{- end }}

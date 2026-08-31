@@ -1,0 +1,13 @@
+apiVersion: v2
+name: securepipeline
+description: Helm chart for SecurePipeline DevSecOps Platform
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - devsecops
+  - code-review
+  - security
+  - github
+# Postgres (pgvector) and Redis are provided as in-chart templates (no external
+# subchart downloads), controlled by values.postgres.enabled / values.redis.enabled.

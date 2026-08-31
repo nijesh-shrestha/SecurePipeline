@@ -1,0 +1,127 @@
+# Default values for securepipeline
+# This is a YAML-formatted file. Declare variables to be passed into your templates.
+
+global:
+  # Container image registry prefix, e.g. "ghcr.io/<your-github-org>"
+  imageRegistry: ghcr.io
+  # Image owner/namespace, e.g. your GitHub org name
+  imageOwner: securepipeline-org
+  imagePullSecrets: []
+  environment: development
+
+# Credentials are rendered into a Secret by this chart (see templates/secret.yaml).
+# Set secrets.createSecret=false and provide existingSecret to manage them externally.
+secrets:
+  createSecret: true
+  existingSecret: securepipeline-secrets
+  gateway:
+    githubWebhookSecret: "replace-me-webhook-secret"
+    nextAuthSecret: "replace-me-nextauth-secret"
+  agent:
+    geminiApiKey: "replace-me-gemini"
+    githubAppId: "replace-me-app-id"
+    githubAppPrivateKey: |
+      -----BEGIN RSA PRIVATE KEY-----
+      REPLACE_ME
+      -----END RSA PRIVATE KEY-----
+  postgres:
+    password: "replace-me-pg-password"
+  redis:
+    password: "replace-me-redis-password"
+
+image:
+  pullPolicy: IfNotPresent
+  # tag: overrides {{ .Chart.AppVersion }} when set
+  tag: ""
+
+gateway:
+  replicas: 1
+  image:
+    repository: gateway
+  port: 4000
+  service:
+    type: ClusterIP
+  ingress:
+    host: devsecops.local
+    tlsSecret: securepipeline-gateway-tls
+  resources:
+    limits:
+      cpu: 500m
+      memory: 256Mi
+    requests:
+      cpu: 100m
+      memory: 128Mi
+
+agentService:
+  replicas: 1
+  image:
+    repository: agent-service
+  port: 8000
+  service:
+    type: ClusterIP
+  resources:
+    limits:
+      cpu: 1
+      memory: 768Mi
+    requests:
+      cpu: 250m
+      memory: 256Mi
+
+web:
+  replicas: 1
+  image:
+    repository: web
+  port: 3000
+  service:
+    type: ClusterIP
+  ingress:
+    host: dashboard.devsecops.local
+    tlsSecret: securepipeline-web-tls
+  resources:
+    limits:
+      cpu: 500m
+      memory: 512Mi
+    requests:
+      cpu: 100m
+      memory: 256Mi
+
+postgres:
+  enabled: true
+  image:
+    repository: pgvector/pgvector
+    tag: pg16
+  port: 5432
+  # Size the PVC for the pgvector postgres data volume
+  storage:
+    size: 10Gi
+    storageClass: ""
+  resources:
+    limits:
+      cpu: 1
+      memory: 1Gi
+    requests:
+      cpu: 100m
+      memory: 256Mi
+
+redis:
+  enabled: true
+  image:
+    repository: redis
+    tag: 7-alpine
+  port: 6379
+  storage:
+    size: 2Gi
+    storageClass: ""
+  resources:
+    limits:
+      cpu: 500m
+      memory: 256Mi
+    requests:
+      cpu: 50m
+      memory: 64Mi
+
+ingress:
+  enabled: true
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    nginx.ingress.kubernetes.io/proxy-body-size: 10m

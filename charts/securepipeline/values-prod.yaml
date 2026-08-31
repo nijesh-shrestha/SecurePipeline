@@ -1,0 +1,40 @@
+# Production overrides for securepipeline
+global:
+  environment: production
+
+gateway:
+  replicas: 3
+  resources:
+    limits:
+      cpu: 1
+      memory: 512Mi
+    requests:
+      cpu: 200m
+      memory: 256Mi
+
+agentService:
+  replicas: 2
+  resources:
+    limits:
+      cpu: 2
+      memory: 2Gi
+    requests:
+      cpu: 500m
+      memory: 1Gi
+
+web:
+  replicas: 2
+
+postgres:
+  storage:
+    size: 100Gi
+  resources:
+    requests:
+      memory: 1Gi
+
+redis:
+  storage:
+    size: 10Gi
+
+ingress:
+  enabled: true

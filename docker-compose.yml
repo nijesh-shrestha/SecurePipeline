@@ -1,0 +1,125 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: securepipeline-postgres
+    environment:
+      POSTGRES_DB: devsecops_db
+      POSTGRES_USER: devsecops
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-devsecops_local}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./scripts/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U devsecops -d devsecops_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - securepipeline
+
+  redis:
+    image: redis:7-alpine
+    container_name: securepipeline-redis
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:-redis_local}
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-redis_local}", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - securepipeline
+
+  gateway:
+    build:
+      context: ./apps/gateway
+      dockerfile: Dockerfile
+      target: runner
+    container_name: securepipeline-gateway
+    environment:
+      PORT: 4000
+      NODE_ENV: development
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET}
+      REDIS_URL: redis://:${REDIS_PASSWORD:-redis_local}@redis:6379/0
+      SOCKET_CORS_ORIGIN: http://localhost:3000
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET}
+    ports:
+      - "4000:4000"
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:4000/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - securepipeline
+
+  agent-service:
+    build:
+      context: ./apps/agent-service
+      dockerfile: Dockerfile
+      target: runner
+    container_name: securepipeline-agent
+    environment:
+      PORT: 8000
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+      GITHUB_APP_ID: ${GITHUB_APP_ID}
+      GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY}
+      DATABASE_URL: postgresql://devsecops:${POSTGRES_PASSWORD:-devsecops_local}@postgres:5432/devsecops_db
+      REDIS_URL: redis://:${REDIS_PASSWORD:-redis_local}@redis:6379/0
+      MAX_WORKER_THREADS: 4
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8000/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - securepipeline
+
+  web:
+    build:
+      context: ./apps/web
+      dockerfile: Dockerfile
+      target: runner
+    container_name: securepipeline-web
+    environment:
+      NEXT_PUBLIC_GATEWAY_URL: http://localhost:4000
+      NEXT_PUBLIC_SOCKET_URL: http://localhost:4000
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET}
+      NEXTAUTH_URL: http://localhost:3000
+    ports:
+      - "3000:3000"
+    depends_on:
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:3000"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - securepipeline
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  securepipeline:
+    driver: bridge

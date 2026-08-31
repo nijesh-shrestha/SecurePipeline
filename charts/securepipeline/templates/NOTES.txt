@@ -1,0 +1,18 @@
+SecurePipeline DevSecOps Platform deployed!
+
+Get the app URLs:
+  Dashboard:  http://{{ .Values.web.ingress.host }}
+  Gateway:    http://{{ .Values.gateway.ingress.host }}
+
+Useful commands:
+  kubectl logs -f deploy/{{ include "securepipeline.fullname" . }}-agent
+  kubectl exec -it {{ include "securepipeline.fullname" . }}-postgres-0 -- psql -U devsecops -d devsecops_db
+
+Seed security rules (after the agent pod is ready):
+  kubectl exec deploy/{{ include "securepipeline.fullname" . }}-agent -- pnpm --filter=scripts run seed
+
+Required credentials (create the Secret or set the matching values):
+  kubectl create secret generic {{ .Values.secrets.existingSecret }} \
+    --from-literal=GITHUB_WEBHOOK_SECRET=... \
+    --from-literal=GEMINI_API_KEY=... \
+    --from-literal=GITHUB_APP_PRIVATE_KEY=...

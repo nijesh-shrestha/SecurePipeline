@@ -1,0 +1,7 @@
+# Patterns to ignore when building packages.
+.vscode/
+.idea/
+*.tmproj
+.git/
+.gitignore
+values-prod.yaml
