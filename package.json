@@ -1,0 +1,20 @@
+{
+  "name": "securepipeline",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Automated DevSecOps & Code Review Platform",
+  "packageManager": "pnpm@9.15.0",
+  "scripts": {
+    "dev": "pnpm --parallel --filter \"./apps/**\" dev",
+    "build": "pnpm -r build",
+    "lint": "pnpm -r lint",
+    "typecheck": "pnpm -r typecheck",
+    "format:check": "prettier --check \"apps/**/*.{ts,tsx}\" \"scripts/**/*.ts\""
+  },
+  "devDependencies": {
+    "prettier": "^3.3.3"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

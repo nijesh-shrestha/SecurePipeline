@@ -1,0 +1,21 @@
+{
+  "name": "@securepipeline/scripts",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Utility scripts for SecurePipeline",
+  "scripts": {
+    "seed": "tsx seed-security-rules.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@google/generative-ai": "^0.21.0",
+    "dotenv": "^16.4.5",
+    "pg": "^8.13.0",
+    "tsx": "^4.15.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.2",
+    "@types/pg": "^8.11.0",
+    "typescript": "^5.4.5"
+  }
+}
