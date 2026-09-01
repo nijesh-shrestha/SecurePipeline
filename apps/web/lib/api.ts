@@ -14,6 +14,7 @@ import type {
   ReviewReport,
   ReviewReportDetail,
   SecurityRule,
+  SystemSettings,
 } from './types';
 
 async function agent<T>(path: string, init?: RequestInit): Promise<T> {
@@ -53,4 +54,8 @@ export async function searchRag(query: string, limit = 5): Promise<RagHit[]> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ query, limit }),
   });
+}
+
+export async function getSettings(): Promise<SystemSettings> {
+  return agent<SystemSettings>('/api/v1/settings');
 }

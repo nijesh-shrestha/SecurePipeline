@@ -52,10 +52,12 @@ export interface ReviewReport {
   repo_name: string;
   vulnerabilities: Vulnerability[];
   performance_issues: PerformanceIssue[];
+  diff: string | null;
 }
 
 export interface ReviewReportDetail extends ReviewReport {
   generated_tests: string | null;
+  diff: string | null;
 }
 
 export interface SecurityRule {
@@ -110,4 +112,12 @@ export interface AgentSession {
   status: ReportStatus | string;
   current_agent: string;
   progress_percent: string;
+}
+
+/** Agent service config summary — never exposes secrets. */
+export interface SystemSettings {
+  github_app_configured: boolean;
+  github_app_id: string | null;
+  gemini_configured: boolean;
+  agent_status: string;
 }
