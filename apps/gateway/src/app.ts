@@ -7,6 +7,8 @@ import pino from 'pino';
 import { config } from './config';
 import { healthRouter } from './health';
 import { redis } from './redis';
+import { webhookRouter } from './webhook';
+import { initSocketServer } from './socket';
 
 const logger = pino();
 
@@ -32,8 +34,20 @@ app.use(
   }),
 );
 
-app.use(express.json({ limit: '1mb' }));
+// Raw body capture — saves the original Buffer before express.json() parses it,
+// so the webhook handler can verify the HMAC signature against the exact bytes
+// GitHub signed. (Buffer is attached as req.rawBody; express.json still runs
+// and populates req.body as usual.)
+app.use(
+  express.json({
+    limit: '1mb',
+    verify: (req, _res, buf) => {
+      (req as Express.Request).rawBody = buf;
+    },
+  }),
+);
 app.use(healthRouter);
+app.use(webhookRouter);
 
 // Structured request logging.
 app.use((req, res, next) => {
@@ -63,19 +77,24 @@ app.use(
   },
 );
 
-const server = createServer(app);
-
-// The Socket.io `/events` namespace is mounted here in M3 — the shared HTTP
-// server is kept because WebSocket upgrade and HTTP need the same listener.
-
-async function start(): Promise<void> {
-  await redis.connect(); // no-op if already connected; fails fast if Redis is unreachable at boot
-  server.listen(config.port, () => {
-    logger.info({ port: config.port }, 'gateway listening');
-  });
+export function createApp() {
+  const server = createServer(app);
+  // Socket.io `/events` namespace — streams agent pipeline events to the dashboard.
+  const io = initSocketServer(server);
+  return { app, server, io };
 }
 
-start().catch((err) => {
-  logger.error({ err }, 'fatal startup error');
-  process.exit(1);
-});
+// Auto-start only when run directly (not when imported by tests).
+if (require.main === module) {
+  const { server } = createApp();
+  async function start(): Promise<void> {
+    await redis.connect(); // fails fast if Redis is unreachable at boot
+    server.listen(config.port, () => {
+      logger.info({ port: config.port }, 'gateway listening');
+    });
+  }
+  start().catch((err) => {
+    logger.error({ err }, 'fatal startup error');
+    process.exit(1);
+  });
+}

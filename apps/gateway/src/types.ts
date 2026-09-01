@@ -2,11 +2,13 @@
  * Shared domain types mirroring the contracts in
  * `Database_Schema_and_Data_Model.md` §3 and §4.
  */
-// Express request tracing augmentation.
+// Express request augmentations: tracing + raw body capture.
 declare global {
   namespace Express {
     interface Request {
       trace_id?: string;
+      /** Original request body bytes, captured by express.json() verify. */
+      rawBody?: Buffer;
     }
   }
 }
