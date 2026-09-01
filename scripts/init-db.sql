@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS review_reports (
     vulnerabilities JSONB DEFAULT '[]'::jsonb,
     performance_issues JSONB DEFAULT '[]'::jsonb,
     generated_tests TEXT,
+    diff TEXT,                                     -- raw PR diff captured at scan time
     execution_time_ms INT,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
@@ -52,3 +53,6 @@ CREATE TABLE IF NOT EXISTS review_reports (
 
 CREATE INDEX IF NOT EXISTS idx_review_reports_repo_pr ON review_reports(repo_id, pr_number);
 CREATE INDEX IF NOT EXISTS idx_review_reports_commit ON review_reports(commit_sha);
+
+-- Idempotent migration for volumes created before the diff column existed.
+ALTER TABLE review_reports ADD COLUMN IF NOT EXISTS diff TEXT;

@@ -12,7 +12,7 @@ import { Router, type Request, type Response } from 'express';
 import pino from 'pino';
 import { z } from 'zod';
 import { config } from './config';
-import { enqueuePrJob } from './queue';
+import { enqueuePrJob, publishAgentEvent } from './queue';
 import type { GitHubPullRequestWebhook, PrJob } from './types';
 
 const logger = pino({ name: 'webhook' });
@@ -127,11 +127,26 @@ webhookRouter.post(
     };
 
     enqueuePrJob(job)
-      .then(() => {
+      .then(async () => {
         logger.info(
           { trace_id: traceId, job_id: job.job_id, pr: payload.pull_request.number },
           'webhook_job_enqueued',
         );
+
+        // Emit PR_QUEUED so the dashboard timeline starts at enqueue time,
+        // matching the event contract (PROJECT_PLAN.md M3.6 / event schema).
+        const event = {
+          job_id: job.job_id,
+          pr_id: payload.pull_request.number,
+          event: 'PR_QUEUED',
+          timestamp: new Date().toISOString(),
+        } as const;
+        try {
+          await publishAgentEvent(event);
+        } catch (err) {
+          logger.error({ trace_id: traceId, err }, 'webhook_publish_event_failed');
+        }
+
         res.status(202).json({
           status: 'accepted',
           job_id: job.job_id,
