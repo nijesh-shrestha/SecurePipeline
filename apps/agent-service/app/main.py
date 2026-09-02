@@ -1,18 +1,22 @@
 """SecurePipeline agent-service bootstrap.
 
-Exposes liveness/readiness so the M1 infra gates are verifiable. The ADK
-orchestration worker (M4) plugs into this same lifespan and Redis/DB handles.
+Exposes liveness/readiness plus the rules & RAG HTTP endpoints consumed by the
+dashboard, and (optionally) runs the ADK PR-review worker as a background
+thread when ``START_WORKER=1`` (local compose single-container mode).
 """
 from __future__ import annotations
 
 import os
+import threading
 from contextlib import asynccontextmanager
 
 import redis
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from psycopg_pool import ConnectionPool
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+from . import db
 
 DATABASE_URL = os.getenv(
     "DATABASE_URL",
@@ -22,11 +26,12 @@ REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 
 _db: ConnectionPool | None = None
 _redis_client: redis.Redis | None = None
+_worker_thread: threading.Thread | None = None
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    global _db, _redis_client
+    global _db, _redis_client, _worker_thread
     _db = ConnectionPool(
         conninfo=DATABASE_URL,
         min_size=1,
@@ -35,6 +40,26 @@ async def lifespan(_app: FastAPI):
         timeout=5,
     )
     _redis_client = redis.Redis.from_url(REDIS_URL, decode_responses=True)
+
+    # Boot the DB schema (idempotent) so the service is self-bootstrapping.
+    try:
+        db.ensure_schema()
+    except Exception:  # noqa: BLE001 — readiness will surface it
+        pass
+
+    # Run the ADK worker in-process for the single-container compose setup.
+    if os.getenv("START_WORKER", "0") == "1":
+        from . import worker as worker_mod
+
+        def _run() -> None:
+            try:
+                worker_mod.run_forever()
+            except Exception:  # noqa: BLE001
+                pass
+
+        _worker_thread = threading.Thread(target=_run, daemon=True, name="adk-worker")
+        _worker_thread.start()
+
     yield
     if _db is not None:
         _db.close()
@@ -79,6 +104,236 @@ async def readyz() -> HealthStatus:
             ok = False
 
     return HealthStatus(status="ok" if ok else "error", checks=checks)
+
+
+# ---------------------------------------------------------------------------
+# Rules CRUD + RAG search — consumed by the dashboard Rules & Settings pages.
+# ---------------------------------------------------------------------------
+
+
+class RuleCreate(BaseModel):
+    rule_title: str
+    category: str = "Custom Policy"
+    content: str
+
+
+class RuleOut(BaseModel):
+    id: int
+    rule_title: str
+    category: str
+    content: str
+    has_embedding: bool = False
+    created_at: str | None = None
+
+
+@app.get("/api/v1/rules")
+async def list_rules(limit: int = 100, offset: int = 0) -> list[RuleOut]:
+    if _db is None:
+        raise HTTPException(503, "database not ready")
+    with _db.connection() as conn:
+        rows = conn.execute(
+            "SELECT id, rule_title, category, content, "
+            "(embedding IS NOT NULL) AS has_embedding, created_at::text "
+            "FROM security_rules ORDER BY id LIMIT %s OFFSET %s",
+            (limit, offset),
+        ).fetchall()
+    return [
+        RuleOut(
+            id=r[0], rule_title=r[1], category=r[2], content=r[3],
+            has_embedding=r[4], created_at=r[5],
+        )
+        for r in rows
+    ]
+
+
+@app.post("/api/v1/rules", status_code=201)
+async def create_rule(rule: RuleCreate) -> RuleOut:
+    """Create a rule, generating its embedding via Gemini on the fly."""
+    if _db is None:
+        raise HTTPException(503, "database not ready")
+    from .llm import GeminiClient
+
+    embedding = GeminiClient().embed(rule.content)
+    vector_literal = "[" + ",".join(str(float(x)) for x in embedding) + "]"
+    with _db.connection() as conn:
+        row = conn.execute(
+            "INSERT INTO security_rules (rule_title, category, content, embedding) "
+            "VALUES (%s, %s, %s, %s::vector) RETURNING id, rule_title, category, content",
+            (rule.rule_title, rule.category, rule.content, vector_literal),
+        ).fetchone()
+    return RuleOut(
+        id=row[0], rule_title=row[1], category=row[2], content=row[3],
+        has_embedding=True,
+    )
+
+
+class RagSearchRequest(BaseModel):
+    query: str
+    limit: int = Field(default=3, ge=1, le=10)
+
+
+@app.post("/api/v1/rag/search")
+async def rag_search(req: RagSearchRequest) -> list[dict]:
+    """Embed a query and return the top matching security rules."""
+    if _db is None:
+        raise HTTPException(503, "database not ready")
+    from .llm import GeminiClient
+
+    embedding = GeminiClient().embed(req.query)
+    rules = db.search_security_rules(embedding, limit=req.limit)
+    return rules
+
+
+# ---------------------------------------------------------------------------
+# Settings — masked config summary for the dashboard Settings page.
+# ---------------------------------------------------------------------------
+
+
+class SettingsOut(BaseModel):
+    github_app_configured: bool
+    github_app_id: str | None = None
+    gemini_configured: bool
+    agent_status: str = "ready"
+
+
+@app.get("/api/v1/settings")
+async def get_settings() -> SettingsOut:
+    """Summarise which external integrations are configured (never reveal secrets)."""
+    return SettingsOut(
+        github_app_configured=bool(
+            os.getenv("GITHUB_APP_ID") and os.getenv("GITHUB_APP_PRIVATE_KEY")
+        ),
+        github_app_id=os.getenv("GITHUB_APP_ID") or None,
+        gemini_configured=bool(os.getenv("GEMINI_API_KEY")),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Reports, repositories & metrics — consumed by the dashboard.
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/v1/reports")
+async def list_reports(limit: int = 50, offset: int = 0) -> list[dict]:
+    """Recent review reports, joined to their repo full_name, newest first."""
+    if _db is None:
+        raise HTTPException(503, "database not ready")
+    with _db.connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT r.id::text, r.repo_id, r.pr_number, r.commit_sha, r.status,
+                   r.execution_time_ms, r.created_at::text, r.updated_at::text,
+                   COALESCE(repo.full_name, '(unknown repo)'),
+                   r.vulnerabilities::text, r.performance_issues::text, r.diff
+            FROM review_reports r
+            LEFT JOIN repositories repo ON repo.id = r.repo_id
+            ORDER BY r.created_at DESC
+            LIMIT %s OFFSET %s
+            """,
+            (limit, offset),
+        ).fetchall()
+    return [_report_row_to_dict(row) for row in rows]
+
+
+@app.get("/api/v1/reports/{report_id}")
+async def get_report(report_id: str) -> dict:
+    """Full report detail including vulnerabilities, perf issues and generated tests."""
+    if _db is None:
+        raise HTTPException(503, "database not ready")
+    with _db.connection() as conn:
+        row = conn.execute(
+            """
+            SELECT r.id::text, r.repo_id, r.pr_number, r.commit_sha, r.status,
+                   r.execution_time_ms, r.created_at::text, r.updated_at::text,
+                   COALESCE(repo.full_name, '(unknown repo)'),
+                   r.vulnerabilities::text, r.performance_issues::text,
+                   r.generated_tests, r.diff
+            FROM review_reports r
+            LEFT JOIN repositories repo ON repo.id = r.repo_id
+            WHERE r.id = %s
+            """,
+            (report_id,),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(404, "report not found")
+    return _report_row_to_dict(row, include_detail=True)
+
+
+@app.get("/api/v1/repositories")
+async def list_repositories() -> list[dict]:
+    """Repositories with scan counts and their latest report status."""
+    if _db is None:
+        raise HTTPException(503, "database not ready")
+    with _db.connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT repo.id, repo.github_repo_id, repo.full_name,
+                   repo.default_branch, repo.is_active, repo.created_at::text,
+                   COUNT(rep.id) FILTER (WHERE rep.id IS NOT NULL) AS report_count,
+                   (SELECT rep2.status FROM review_reports rep2
+                    WHERE rep2.repo_id = repo.id
+                    ORDER BY rep2.created_at DESC LIMIT 1) AS last_status
+            FROM repositories repo
+            LEFT JOIN review_reports rep ON rep.repo_id = repo.id
+            GROUP BY repo.id
+            ORDER BY repo.updated_at DESC
+            """
+        ).fetchall()
+    result: list[dict] = []
+    for r in rows:
+        result.append(
+            {
+                "id": r[0],
+                "github_repo_id": r[1],
+                "full_name": r[2],
+                "default_branch": r[3],
+                "is_active": r[4],
+                "created_at": r[5],
+                "report_count": int(r[6] or 0),
+                "last_status": r[7],
+            }
+        )
+    return result
+
+
+@app.get("/api/v1/metrics")
+async def queue_metrics() -> dict:
+    """Live Redis queue/worker metrics for the dashboard status bar & overview."""
+    if _redis_client is None:
+        raise HTTPException(503, "redis not ready")
+    try:
+        queue_depth = _redis_client.llen("pr:queue")
+        dlq_depth = _redis_client.llen("pr:dlq")
+        sessions = _redis_client.keys("agent:session:*")
+    except Exception as exc:  # noqa: BLE001 — surface as a controlled 503
+        raise HTTPException(503, f"redis error: {exc}") from exc
+    return {
+        "pr_queue_depth": queue_depth,
+        "pr_dlq_depth": dlq_depth,
+        "active_sessions": len(sessions),
+    }
+
+
+def _report_row_to_dict(row: tuple, include_detail: bool = False) -> dict:
+    """Convert a joined review_reports row into a JSON-serializable dict."""
+    import json
+
+    payload = {
+        "id": row[0],
+        "repo_id": row[1],
+        "pr_number": row[2],
+        "commit_sha": row[3],
+        "status": row[4],
+        "execution_time_ms": row[5],
+        "created_at": row[6],
+        "repo_name": row[8],
+        "vulnerabilities": json.loads(row[9] or "[]"),
+        "performance_issues": json.loads(row[10] or "[]"),
+        "diff": row[11],
+    }
+    if include_detail:
+        payload["generated_tests"] = row[12]
+    return payload
 
 
 if __name__ == "__main__":

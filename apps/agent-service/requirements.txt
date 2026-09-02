@@ -1,5 +1,4 @@
 # SecurePipeline agent-service runtime dependencies
-# ADK (Google Agent Development Kit) + google-genai are added in M4.
 fastapi>=0.115,<1.0
 uvicorn[standard]>=0.30,<1.0
 pydantic>=2.8,<3.0
@@ -8,3 +7,9 @@ psycopg-pool>=3.2,<4.0
 pgvector>=0.3,<1.0
 redis>=5.0,<6.0
 python-dotenv>=1.0,<2.0
+
+# Gemini + ADK (M4)
+google-genai>=1.0,<2.0
+google-adk>=0.1.0
+httpx>=0.27,<1.0
+PyJWT>=2.9,<3.0

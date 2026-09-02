@@ -1,28 +1,35 @@
-import Link from 'next/link';
+import { Suspense } from 'react';
+import { QueueMetricsCard } from '@/components/queue-metrics-card';
+import { ActiveExecutionStream } from '@/components/active-execution-stream';
+import { VulnerabilitySummaryChart } from '@/components/vulnerability-summary-chart';
+import { RecentPRsTable } from '@/components/recent-prs-table';
 
-const sections = [
-  { href: '/repositories', label: 'Repositories' },
-  { href: '/reports', label: 'Reports' },
-  { href: '/rules', label: 'Rules' },
-  { href: '/settings', label: 'Settings' },
-] as const;
-
-export default function Home() {
+export default function DashboardPage() {
   return (
-    <main className="landing">
-      <h1>SecurePipeline</h1>
-      <p>Automated DevSecOps &amp; Code Review Platform</p>
-      <p className="hint">
-        Bootstrap shell — the Dashboard, live agent tree, diff viewer and log
-        terminal arrive in Milestone 5.
-      </p>
-      <nav className="sections">
-        {sections.map((section) => (
-          <Link key={section.href} href={section.href}>
-            {section.label}
-          </Link>
-        ))}
-      </nav>
-    </main>
+    <>
+      <div className="report-header">
+        <h1>Live Dashboard</h1>
+      </div>
+
+      {/* Top stats row */}
+      <div className="grid grid-2" style={{ marginBottom: '1rem' }}>
+        <Suspense fallback={null}>
+          <QueueMetricsCard />
+        </Suspense>
+        <Suspense fallback={null}>
+          <VulnerabilitySummaryChart />
+        </Suspense>
+      </div>
+
+      {/* Stream + recent table */}
+      <div className="dash-cols">
+        <Suspense fallback={null}>
+          <RecentPRsTable />
+        </Suspense>
+        <Suspense fallback={null}>
+          <ActiveExecutionStream />
+        </Suspense>
+      </div>
+    </>
   );
 }

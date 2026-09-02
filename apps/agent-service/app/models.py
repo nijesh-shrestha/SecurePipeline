@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import enum
 from datetime import datetime
-from typing import Optional
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -30,7 +29,7 @@ class Vulnerability(BaseModel):
     file_path: str  # e.g. "src/controllers/user.py"
     line_number: int
     snippet: str
-    matched_rule_id: Optional[int] = None  # FK -> security_rules.id
+    matched_rule_id: int | None = None  # FK -> security_rules.id
     description: str = ""
     recommendation: str = ""
 
@@ -58,6 +57,6 @@ class ReviewReportModel(BaseModel):
     status: str = Field(default="PENDING")  # PENDING, IN_PROGRESS, COMPLETED, FAILED
     vulnerabilities: list[dict] = Field(default_factory=list)
     performance_issues: list[dict] = Field(default_factory=list)
-    generated_tests: Optional[str] = None
-    execution_time_ms: Optional[int] = None
+    generated_tests: str | None = None
+    execution_time_ms: int | None = None
     created_at: datetime

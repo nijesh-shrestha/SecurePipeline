@@ -1,8 +1,17 @@
-import { defineConfig, globalIgnores } from 'eslint/config';
-import nextVitals from 'eslint-config-next/core-web-vitals';
+import { FlatCompat } from '@eslint/eslintrc';
+import { fileURLToPath } from 'url';
+import path from 'path';
 
-export default defineConfig([
-  // Extends create-next-app's recommended rules (includes next/* + react hooks).
-  ...nextVitals,
-  globalIgnores(['.next/**', 'out/**', 'build/**', 'next-env.d.ts']),
-]);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// eslint-config-next ships a legacy config object; FlatCompat adapts it for ESLint 9 flat config.
+const compat = new FlatCompat({ baseDirectory: __dirname });
+
+const config = [
+  ...compat.extends('next/core-web-vitals'),
+  {
+    ignores: ['.next/**', 'out/**', 'build/**', 'next-env.d.ts'],
+  },
+];
+
+export default config;

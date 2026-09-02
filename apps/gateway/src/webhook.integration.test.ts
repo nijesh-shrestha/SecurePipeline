@@ -30,7 +30,7 @@ jest.mock('./socket', () => ({
   initSocketServer: () => ({ on: jest.fn(), use: jest.fn(), to: () => ({ emit: jest.fn() }) }),
 }));
 
-import { enqueuePrJob } from './queue';
+import { enqueuePrJob, publishAgentEvent } from './queue';
 import { createApp } from './app';
 
 const app = createApp().app;
@@ -75,6 +75,17 @@ describe('POST /api/v1/webhooks/github', () => {
       diff_url: 'https://github.com/org/repo/pull/42.diff',
     });
     expect(job.enqueued_at).toBeTruthy();
+
+    // The gateway must publish PR_QUEUED so the dashboard timeline starts at
+    // enqueue time (PROJECT_PLAN.md M3.6).
+    expect(publishAgentEvent).toHaveBeenCalledTimes(1);
+    const [event] = (publishAgentEvent as jest.Mock).mock.calls[0];
+    expect(event).toMatchObject({
+      event: 'PR_QUEUED',
+      pr_id: 42,
+      job_id: res.body.job_id,
+    });
+    expect(event.timestamp).toBeTruthy();
   });
 
   it('returns 401 for an invalid signature', async () => {
