@@ -12,7 +12,7 @@ import { type Server as HttpServer } from 'node:http';
 import { Server, type Socket } from 'socket.io';
 import pino from 'pino';
 import { config } from './config';
-import { subscribeAgentEvents, KEYS } from './queue';
+import { subscribeAgentEvents } from './queue';
 import type { AgentEvent } from './types';
 
 const logger = pino({ name: 'socket' });

@@ -84,16 +84,17 @@ export function createApp() {
   return { app, server, io };
 }
 
+async function start(server: ReturnType<typeof createServer>): Promise<void> {
+  await redis.connect(); // fails fast if Redis is unreachable at boot
+  server.listen(config.port, () => {
+    logger.info({ port: config.port }, 'gateway listening');
+  });
+}
+
 // Auto-start only when run directly (not when imported by tests).
 if (require.main === module) {
   const { server } = createApp();
-  async function start(): Promise<void> {
-    await redis.connect(); // fails fast if Redis is unreachable at boot
-    server.listen(config.port, () => {
-      logger.info({ port: config.port }, 'gateway listening');
-    });
-  }
-  start().catch((err) => {
+  start(server).catch((err) => {
     logger.error({ err }, 'fatal startup error');
     process.exit(1);
   });
