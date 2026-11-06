@@ -124,6 +124,7 @@ webhookRouter.post(
       commit_sha: payload.pull_request.head.sha,
       diff_url: payload.pull_request.diff_url,
       enqueued_at: new Date().toISOString(),
+      repo_name: payload.repository.full_name,
     };
 
     enqueuePrJob(job)

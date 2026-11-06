@@ -8,7 +8,7 @@ export const config = {
   port: Number(process.env.PORT ?? 4000),
   nodeEnv: process.env.NODE_ENV ?? 'development',
   githubWebhookSecret: process.env.GITHUB_WEBHOOK_SECRET ?? '',
-  redisUrl: process.env.REDIS_URL ?? 'redis://localhost:6379/0',
+  redisUrl: process.env.REDIS_URL ?? 'redis://:redis_local@localhost:16379/0',
   socketCorsOrigin: process.env.SOCKET_CORS_ORIGIN ?? 'http://localhost:3000',
   nextAuthSecret: process.env.NEXTAUTH_SECRET ?? '',
 } as const;

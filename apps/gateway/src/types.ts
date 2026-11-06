@@ -4,6 +4,8 @@
  */
 // Express request augmentations: tracing + raw body capture.
 declare global {
+  // Express's ambient declaration requires namespace merging for Request.
+  // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace Express {
     interface Request {
       trace_id?: string;
@@ -36,6 +38,7 @@ export interface PrJob {
   commit_sha: string;
   diff_url: string;
   enqueued_at: string;
+  repo_name: string;
 }
 
 /** Message shape published on the `agent:events` Pub/Sub channel (Tech Spec §5.3). */
