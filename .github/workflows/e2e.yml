@@ -1,0 +1,175 @@
+name: E2E Integration
+
+# M6 verification: full webhook → pipeline → dashboard → GitHub loop.
+#
+# This workflow:
+#   1. Spins up the full stack via Docker Compose.
+#   2. Seeds the database with security rules.
+#   3. Fires a simulated GitHub webhook (PR opened event).
+#   4. Polls until the agent pipeline reaches COMPLETED.
+#   5. Verifies: report exists in the DB, events flowed through Socket.io,
+#      and (when real GitHub creds are present) a commit status was posted.
+#
+# Required repository secrets (set in GitHub → Settings → Secrets):
+#   GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET,
+#   GEMINI_API_KEY, NEXTAUTH_SECRET
+#   Optional: E2E_GITHUB_REPO (owner/repo of the test fixture repo),
+#             E2E_GITHUB_TOKEN (PAT with repo scope for creating test PRs)
+#
+# Source of truth: CLAUDE.md M6 gate.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/**"
+      - "scripts/**"
+      - "docker-compose.yml"
+  workflow_dispatch:
+    inputs:
+      verbose:
+        description: "Enable verbose pipeline logs"
+        required: false
+        default: "false"
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  POSTGRES_PASSWORD: e2e_test_pg
+  REDIS_PASSWORD: e2e_test_redis
+  NEXTAUTH_SECRET: e2e_test_nextauth_secret_32bytes_min
+
+jobs:
+  e2e:
+    name: Full E2E Pipeline
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # ------------------------------------------------------------------ #
+      # 1. Write a .env so docker compose can resolve all variables         #
+      # ------------------------------------------------------------------ #
+      - name: Write .env
+        run: |
+          cat > .env <<'EOF'
+          POSTGRES_PASSWORD=${{ env.POSTGRES_PASSWORD }}
+          REDIS_PASSWORD=${{ env.REDIS_PASSWORD }}
+          NEXTAUTH_SECRET=${{ env.NEXTAUTH_SECRET }}
+          GITHUB_WEBHOOK_SECRET=${{ secrets.GITHUB_WEBHOOK_SECRET }}
+          GITHUB_APP_ID=${{ secrets.GITHUB_APP_ID }}
+          GITHUB_APP_PRIVATE_KEY=${{ secrets.GITHUB_APP_PRIVATE_KEY }}
+          GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}
+          EOF
+
+      # ------------------------------------------------------------------ #
+      # 2. Build + start the full stack                                     #
+      # ------------------------------------------------------------------ #
+      - name: Build images
+        run: docker compose build --parallel
+
+      - name: Start stack
+        run: |
+          docker compose up -d
+          echo "Waiting for all services to be healthy..."
+
+      - name: Wait for services to be healthy
+        run: |
+          for service in securepipeline-postgres securepipeline-redis \
+                         securepipeline-gateway securepipeline-agent \
+                         securepipeline-web; do
+            echo -n "Waiting for $service..."
+            for i in $(seq 1 30); do
+              status=$(docker inspect --format='{{.State.Health.Status}}' "$service" 2>/dev/null || echo "missing")
+              if [ "$status" = "healthy" ]; then
+                echo " healthy"
+                break
+              fi
+              if [ "$i" = "30" ]; then
+                echo " TIMEOUT"
+                docker compose logs "$service"
+                exit 1
+              fi
+              sleep 4
+            done
+          done
+
+      # ------------------------------------------------------------------ #
+      # 3. Seed the pgvector rules table                                    #
+      # ------------------------------------------------------------------ #
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - name: Enable pnpm
+        run: corepack enable
+      - name: Install monorepo deps
+        run: pnpm install --frozen-lockfile
+
+      - name: Seed security rules
+        env:
+          DATABASE_URL: postgresql://devsecops:${{ env.POSTGRES_PASSWORD }}@localhost:5433/devsecops_db
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          cd scripts
+          pnpm tsx seed-security-rules.ts
+        # Non-fatal if Gemini key is absent (embeddings are skipped gracefully)
+        continue-on-error: true
+
+      # ------------------------------------------------------------------ #
+      # 4. Fire a simulated webhook and collect the job_id                  #
+      # ------------------------------------------------------------------ #
+      - name: Fire simulated webhook
+        id: webhook
+        env:
+          GITHUB_WEBHOOK_SECRET: ${{ secrets.GITHUB_WEBHOOK_SECRET }}
+        run: |
+          bash scripts/e2e-test.sh fire
+        # Output line: JOB_ID=<value> — captured as a step output below
+        # The script echoes "::set-output name=job_id::<value>" so GitHub picks it up.
+
+      # ------------------------------------------------------------------ #
+      # 5. Poll until COMPLETED (or FAILED / timeout)                       #
+      # ------------------------------------------------------------------ #
+      - name: Wait for pipeline to complete
+        env:
+          E2E_JOB_ID: ${{ steps.webhook.outputs.job_id }}
+        run: |
+          bash scripts/e2e-test.sh wait "$E2E_JOB_ID"
+
+      # ------------------------------------------------------------------ #
+      # 6. Verify report exists in agent-service                            #
+      # ------------------------------------------------------------------ #
+      - name: Verify report API
+        run: bash scripts/e2e-test.sh verify
+
+      # ------------------------------------------------------------------ #
+      # 7. (Optional) Verify real GitHub commit status was posted           #
+      # ------------------------------------------------------------------ #
+      - name: Verify GitHub commit status
+        if: ${{ secrets.E2E_GITHUB_TOKEN != '' && secrets.E2E_GITHUB_REPO != '' }}
+        env:
+          E2E_GITHUB_TOKEN: ${{ secrets.E2E_GITHUB_TOKEN }}
+          E2E_GITHUB_REPO: ${{ secrets.E2E_GITHUB_REPO }}
+          E2E_COMMIT_SHA: ${{ steps.webhook.outputs.commit_sha }}
+        run: bash scripts/e2e-test.sh verify-github
+
+      # ------------------------------------------------------------------ #
+      # 8. Collect logs on failure                                          #
+      # ------------------------------------------------------------------ #
+      - name: Collect logs on failure
+        if: failure()
+        run: |
+          echo "=== gateway ==="
+          docker compose logs securepipeline-gateway --tail=100
+          echo "=== agent-service ==="
+          docker compose logs securepipeline-agent --tail=100
+          echo "=== web ==="
+          docker compose logs securepipeline-web --tail=50
+
+      - name: Tear down stack
+        if: always()
+        run: docker compose down -v

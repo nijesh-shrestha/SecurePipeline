@@ -39,6 +39,6 @@ npm-debug.log*
 *.swp
 
 *.md
+*.pem
 
 .claude
-.github

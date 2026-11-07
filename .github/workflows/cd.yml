@@ -1,0 +1,77 @@
+name: CD
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/**"
+      - "charts/**"
+      - "docker-compose.yml"
+
+env:
+  IMAGE_NAMESPACE: ghcr.io/${{ github.repository_owner }}
+  RELEASE_NAME: securepipeline
+  NAMESPACE: devsecops
+
+jobs:
+  deploy:
+    name: Deploy to Kubernetes
+    runs-on: ubuntu-latest
+    # Kubernetes access — pick ONE strategy:
+    #
+    # 1) OIDC (recommended): configure a workload identity and use the
+    #    cluster provider action below with `id-token: write`. E.g.:
+    #      - uses: azure/k8s-set-context@v4          # AKS
+    #      - uses: google-github-actions/auth@v2
+    #        + google-github-actions/get-gke-credentials@v2   # GKE
+    #      - uses: aws-actions/configure-aws-credentials@v4
+    #        + aws-actions/amazon-eks-kubectl-role@v1          # EKS
+    #
+    # 2) Static kubeconfig secret (simplest): store the full kubeconfig
+    #    body in the KUBECONFIG_DEVREPO secret below.
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Azure Kubernetes set context (OIDC)
+        uses: azure/k8s-set-context@v4
+        with:
+          method: oidc
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          cluster-name: ${{ secrets.AZURE_CLUSTER_NAME }}
+          resource-group: ${{ secrets.AZURE_RESOURCE_GROUP }}
+        continue-on-error: true # swap for your provider action if not on Azure
+
+      - name: Fallback kubeconfig from secret
+        if: failure()
+        run: |
+          echo "${{ secrets.KUBECONFIG_DEVREPO }}" | base64 -d > "$RUNNER_TEMP/kubeconfig"
+          echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.14.4
+
+      - name: helm upgrade --install
+        run: |
+          helm upgrade --install "$RELEASE_NAME" ./charts/securepipeline \
+            --namespace "$NAMESPACE" \
+            --create-namespace \
+            --values ./charts/securepipeline/values-prod.yaml \
+            --set global.imageOwner=${{ github.repository_owner }} \
+            --set global.imagePullSecrets[0]=ghcr-pull \
+            --set secrets.createSecret=false \
+            --set secrets.existingSecret=securepipeline-secrets \
+            --wait --timeout 10m0s
+
+      - name: Verify rollout
+        run: |
+          kubectl -n "$NAMESPACE" rollout status deployment/securepipeline-gateway --timeout=5m
+          kubectl -n "$NAMESPACE" rollout status deployment/securepipeline-agent --timeout=5m
+          kubectl -n "$NAMESPACE" rollout status deployment/securepipeline-web --timeout=5m
+          kubectl -n "$NAMESPACE" get pods
