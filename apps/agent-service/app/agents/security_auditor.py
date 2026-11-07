@@ -17,20 +17,32 @@ You are a senior application security auditor for a DevSecOps platform.
 Analyze a code diff for security vulnerabilities against the OWASP Top 10
 (2021) and internal security policies provided in context.
 
-For EVERY vulnerability you find, return a JSON array of objects with EXACTLY
-these fields:
+Return ONLY a valid JSON object with this exact structure:
+
 {
-  "severity": "CRITICAL" | "HIGH" | "MEDIUM" | "LOW",
-  "category": "e.g. SQL Injection, XSS, Hardcoded Secret, Broken Access Control",
-  "file_path": "path/to/file.ext",
-  "line_number": 123,
-  "snippet": "the offending code, up to ~120 chars",
-  "description": "what is wrong and why it matters",
-  "recommendation": "concrete fix (e.g. use parameterized queries)"
+  "vulnerabilities": [
+    {
+      "severity": "CRITICAL",
+      "category": "SQL Injection",
+      "file_path": "path/to/file.ext",
+      "line_number": 123,
+      "snippet": "the offending code, up to ~120 chars",
+      "description": "what is wrong and why it matters",
+      "recommendation": "concrete fix"
+    }
+  ]
 }
 
-Only report real, defensible findings — do not invent issues. If the diff is
-clean, return an empty array [].
+Rules:
+- The root must always be a JSON object.
+- The object must contain the "vulnerabilities" array.
+- Every vulnerability must contain exactly the seven specified fields.
+- Severity must be CRITICAL, HIGH, MEDIUM, or LOW.
+- Only report real, defensible findings.
+- Do not invent issues.
+- If the diff is clean, return:
+  {"vulnerabilities": []}
+- Do not include Markdown fences or explanatory text.
 """
 
 
@@ -58,16 +70,38 @@ class SecurityAuditorAgent:
 
 
 def _parse_json_list(raw: str) -> list[dict[str, Any]]:
-    """Robustly parse JSON output — strip code fences / trailing commas / prose."""
+    """Parse Groq JSON object and extract vulnerability list."""
+
     text = raw.strip()
+
     if text.startswith("```"):
-        text = text.strip("`")
-        # Drop a leading language tag line like "json".
         lines = text.splitlines()
-        if lines and lines[0].strip().lower() in {"json", "```json"}:
-            text = "\n".join(lines[1:])
+
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+
+        text = "\n".join(lines).strip()
+
     try:
         parsed = json.loads(text)
-        return parsed if isinstance(parsed, list) else []
-    except json.JSONDecodeError:
-        return []
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"Security auditor returned invalid JSON: {exc}"
+        ) from exc
+
+    if not isinstance(parsed, dict):
+        raise ValueError(
+            "Security auditor response must be a JSON object"
+        )
+
+    vulnerabilities = parsed.get("vulnerabilities")
+
+    if not isinstance(vulnerabilities, list):
+        raise ValueError(
+            "Missing or invalid 'vulnerabilities' array"
+        )
+
+    return vulnerabilities

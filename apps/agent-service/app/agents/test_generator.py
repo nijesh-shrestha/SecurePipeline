@@ -43,19 +43,37 @@ class UnitTestGeneratorAgent:
 
 
 def _extract_tests(raw: str) -> str:
-    """Extract the generated_tests string, tolerating wrapping/fences."""
+    """Extract generated test code from the JSON response."""
     import json
 
     text = raw.strip()
+
     if text.startswith("```"):
-        text = text.strip("`")
         lines = text.splitlines()
-        if lines and lines[0].strip().lower() in {"json", "```json"}:
-            text = "\n".join(lines[1:])
+
+        if lines and lines[0].strip().startswith("```"):
+            lines = lines[1:]
+
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+
+        text = "\n".join(lines).strip()
+
     try:
         obj = json.loads(text)
-        if isinstance(obj, dict):
-            return obj.get("generated_tests", "")
-    except json.JSONDecodeError:
-        pass
-    return text
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"Test Generator returned invalid JSON: {exc}"
+        ) from exc
+
+    if not isinstance(obj, dict):
+        raise ValueError("Test Generator response must be a JSON object.")
+
+    generated_tests = obj.get("generated_tests")
+
+    if not isinstance(generated_tests, str):
+        raise ValueError(
+            "Test Generator response must contain a string 'generated_tests' field."
+        )
+
+    return generated_tests
