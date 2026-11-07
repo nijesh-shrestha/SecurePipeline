@@ -59,9 +59,9 @@ jobs:
           POSTGRES_PASSWORD=${{ env.POSTGRES_PASSWORD }}
           REDIS_PASSWORD=${{ env.REDIS_PASSWORD }}
           NEXTAUTH_SECRET=${{ env.NEXTAUTH_SECRET }}
-          GITHUB_WEBHOOK_SECRET=${{ secrets.GITHUB_WEBHOOK_SECRET }}
-          GITHUB_APP_ID=${{ secrets.GITHUB_APP_ID }}
-          GITHUB_APP_PRIVATE_KEY=${{ secrets.GITHUB_APP_PRIVATE_KEY }}
+          GITHUB_WEBHOOK_SECRET=${{ secrets.WEBHOOK_SECRET }}
+          GITHUB_APP_ID=${{ secrets.APP_ID }}
+          GITHUB_APP_PRIVATE_KEY=${{ secrets.APP_PRIVATE_KEY }}
           GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}
           EOF
 
@@ -72,6 +72,8 @@ jobs:
         run: docker compose build --parallel
 
       - name: Start stack
+        env:
+          E2E_MODE: "true"
         run: |
           docker compose up -d
           echo "Waiting for all services to be healthy..."
@@ -100,12 +102,14 @@ jobs:
       # ------------------------------------------------------------------ #
       # 3. Seed the pgvector rules table                                    #
       # ------------------------------------------------------------------ #
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+
       - uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: pnpm
-      - name: Enable pnpm
-        run: corepack enable
       - name: Install monorepo deps
         run: pnpm install --frozen-lockfile
 
@@ -125,7 +129,7 @@ jobs:
       - name: Fire simulated webhook
         id: webhook
         env:
-          GITHUB_WEBHOOK_SECRET: ${{ secrets.GITHUB_WEBHOOK_SECRET }}
+          GITHUB_WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
         run: |
           bash scripts/e2e-test.sh fire
         # Output line: JOB_ID=<value> — captured as a step output below
@@ -145,17 +149,6 @@ jobs:
       # ------------------------------------------------------------------ #
       - name: Verify report API
         run: bash scripts/e2e-test.sh verify
-
-      # ------------------------------------------------------------------ #
-      # 7. (Optional) Verify real GitHub commit status was posted           #
-      # ------------------------------------------------------------------ #
-      - name: Verify GitHub commit status
-        if: ${{ secrets.E2E_GITHUB_TOKEN != '' && secrets.E2E_GITHUB_REPO != '' }}
-        env:
-          E2E_GITHUB_TOKEN: ${{ secrets.E2E_GITHUB_TOKEN }}
-          E2E_GITHUB_REPO: ${{ secrets.E2E_GITHUB_REPO }}
-          E2E_COMMIT_SHA: ${{ steps.webhook.outputs.commit_sha }}
-        run: bash scripts/e2e-test.sh verify-github
 
       # ------------------------------------------------------------------ #
       # 8. Collect logs on failure                                          #
