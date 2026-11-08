@@ -94,12 +94,14 @@ def _parse_json_list(raw: str) -> list[dict[str, Any]]:
             f"Performance Analyst returned invalid JSON: {exc}"
         ) from exc
 
-    if not isinstance(parsed, dict):
+    if isinstance(parsed, list):
+        issues = parsed
+    elif isinstance(parsed, dict):
+        issues = parsed.get("issues")
+    else:
         raise ValueError(
-            "Performance Analyst response must be a JSON object."
+            "Performance Analyst response must be a JSON array or object."
         )
-
-    issues = parsed.get("issues")
 
     if not isinstance(issues, list):
         raise ValueError(

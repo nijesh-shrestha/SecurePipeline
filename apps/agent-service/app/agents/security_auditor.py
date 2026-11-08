@@ -92,16 +92,23 @@ def _parse_json_list(raw: str) -> list[dict[str, Any]]:
             f"Security auditor returned invalid JSON: {exc}"
         ) from exc
 
-    if not isinstance(parsed, dict):
+    if isinstance(parsed, list):
+        vulnerabilities = parsed
+    elif isinstance(parsed, dict):
+        vulnerabilities = parsed.get("vulnerabilities")
+    else:
         raise ValueError(
-            "Security auditor response must be a JSON object"
+            "Security auditor response must be a JSON array or object"
         )
-
-    vulnerabilities = parsed.get("vulnerabilities")
 
     if not isinstance(vulnerabilities, list):
         raise ValueError(
             "Missing or invalid 'vulnerabilities' array"
+        )
+
+    if not all(isinstance(item, dict) for item in vulnerabilities):
+        raise ValueError(
+            "Each vulnerability must be a JSON object"
         )
 
     return vulnerabilities
