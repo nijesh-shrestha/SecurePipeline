@@ -80,12 +80,10 @@ jobs:
 
       - name: Wait for services to be healthy
         run: |
-          for service in securepipeline-postgres securepipeline-redis \
-                         securepipeline-gateway securepipeline-agent \
-                         securepipeline-web; do
+          for service in postgres redis gateway agent-service; do
             echo -n "Waiting for $service..."
             for i in $(seq 1 30); do
-              status=$(docker inspect --format='{{.State.Health.Status}}' "$service" 2>/dev/null || echo "missing")
+              status=$(docker compose ps --format json "$service" | jq -r '.Health // "missing"')
               if [ "$status" = "healthy" ]; then
                 echo " healthy"
                 break
@@ -109,7 +107,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: pnpm
+
       - name: Install monorepo deps
         run: pnpm install --frozen-lockfile
 
@@ -157,11 +155,19 @@ jobs:
         if: failure()
         run: |
           echo "=== gateway ==="
-          docker compose logs securepipeline-gateway --tail=100
+          docker compose logs gateway --tail=100
+
           echo "=== agent-service ==="
-          docker compose logs securepipeline-agent --tail=100
+          docker compose logs agent-service --tail=100
+
+          echo "=== postgres ==="
+          docker compose logs postgres --tail=100
+
+          echo "=== redis ==="
+          docker compose logs redis --tail=100
+
           echo "=== web ==="
-          docker compose logs securepipeline-web --tail=50
+          docker compose logs web --tail=100
 
       - name: Tear down stack
         if: always()
