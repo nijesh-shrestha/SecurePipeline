@@ -4,5 +4,3 @@ Testing end-to-end application flow. 3
 Testing end-to-end application flow. 4
 Testing end-to-end application flow. 5
 Testing end-to-end application flow. 6
-Testing end-to-end application flow. 7
-Real GitHub App integration test
