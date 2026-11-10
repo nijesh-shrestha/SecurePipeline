@@ -26,6 +26,11 @@ spec:
         - name: agent
           image: {{ include "securepipeline.image" (dict "ctx" . "component" .Values.agentService) }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
           ports:
             - name: http
               containerPort: {{ .Values.agentService.port }}

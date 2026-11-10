@@ -26,6 +26,11 @@ spec:
         - name: web
           image: {{ include "securepipeline.image" (dict "ctx" . "component" .Values.web) }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
           ports:
             - name: http
               containerPort: {{ .Values.web.port }}
