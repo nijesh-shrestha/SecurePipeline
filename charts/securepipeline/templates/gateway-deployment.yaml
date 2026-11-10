@@ -19,7 +19,8 @@ spec:
       {{- include "securepipeline.imagePullSecrets" . | nindent 6 }}
       securityContext:
         runAsNonRoot: true
-        runAsUser: 1001
+        runAsUser: 10001
+        runAsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -28,6 +29,7 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop:
                 - ALL
@@ -44,6 +46,9 @@ spec:
               value: {{ .Values.gateway.port | quote }}
             - name: NODE_ENV
               value: {{ .Values.global.environment }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
           livenessProbe:
             httpGet:
               path: /healthz
@@ -58,3 +63,6 @@ spec:
             periodSeconds: 5
           resources:
             {{- toYaml .Values.gateway.resources | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
