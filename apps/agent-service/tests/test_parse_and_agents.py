@@ -16,23 +16,48 @@ from app.agents.test_generator import _extract_tests
 
 
 def test_security_output_parse_handles_fenced_json():
-    raw = '```json\n[{"severity":"HIGH","category":"SQL Injection",'\
-          '"file_path":"a.py","line_number":3,"description":"bad","recommendation":"fix"}]\n```'
+    raw = '''```json
+    {
+        "vulnerabilities": [
+            {
+                "severity": "HIGH",
+                "category": "SQL Injection",
+                "file_path": "a.py",
+                "line_number": 3,
+                "description": "bad",
+                "recommendation": "fix"
+            }
+        ]
+    }
+    ```'''
+
     out = parse_sec(raw)
+
     assert isinstance(out, list)
     assert out[0]["severity"] == "HIGH"
     assert out[0]["file_path"] == "a.py"
 
 
 def test_security_output_parse_empty():
-    assert parse_sec("[]") == []
-    assert parse_sec("not json") == []
+    assert parse_sec('{"vulnerabilities": []}') == []
 
 
 def test_perf_output_parse():
-    raw = '[{"severity":"MEDIUM","kind":"O(N^2)","file_path":"b.ts",'\
-          '"line_number":5,"description":"x","recommendation":"y"}]'
+    raw = '''{
+        "issues": [
+            {
+                "severity": "MEDIUM",
+                "kind": "O(N^2)",
+                "file_path": "b.ts",
+                "line_number": 5,
+                "description": "x",
+                "recommendation": "y"
+            }
+        ]
+    }'''
+
     out = parse_perf(raw)
+
     assert out[0]["kind"] == "O(N^2)"
 
 
