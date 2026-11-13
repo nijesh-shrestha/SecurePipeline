@@ -3,6 +3,7 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: {{ include "securepipeline.fullname" . }}-redis
+  namespace: {{ include "securepipeline.namespace" . }}
   labels:
     {{- include "securepipeline.labels" . | nindent 4 }}
     app.kubernetes.io/component: redis
@@ -21,8 +22,10 @@ spec:
       {{- include "securepipeline.imagePullSecrets" . | nindent 6 }}
       securityContext:
         runAsNonRoot: true
-        runAsUser: 999
-        fsGroup: 999
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
           type: RuntimeDefault
       containers:

@@ -35,6 +35,13 @@ app.kubernetes.io/name: {{ include "securepipeline.name" . }}
 {{- end }}
 
 {{/*
+Return the namespace for this Helm release.
+*/}}
+{{- define "securepipeline.namespace" -}}
+{{- .Release.Namespace -}}
+{{- end }}
+
+{{/*
 Selector labels (matchLabels) for a given component. Usage:
    {{ include "securepipeline.selectorLabels" (dict "ctx" . "component" "gateway") }}
 */}}

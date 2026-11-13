@@ -3,6 +3,7 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: {{ include "securepipeline.fullname" . }}-postgres
+  namespace: {{ include "securepipeline.namespace" . }}
   labels:
     {{- include "securepipeline.labels" . | nindent 4 }}
     app.kubernetes.io/component: postgres

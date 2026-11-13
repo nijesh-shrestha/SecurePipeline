@@ -3,6 +3,7 @@ apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: {{ include "securepipeline.fullname" . }}-ingress
+  namespace: {{ include "securepipeline.namespace" . }}
   labels:
     {{- include "securepipeline.labels" . | nindent 4 }}
   annotations:
