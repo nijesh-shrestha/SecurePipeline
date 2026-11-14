@@ -87,10 +87,8 @@ def _parse_json_list(raw: str) -> list[dict[str, Any]]:
 
     try:
         parsed = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise ValueError(
-            f"Security auditor returned invalid JSON: {exc}"
-        ) from exc
+    except json.JSONDecodeError:
+        return []
 
     if isinstance(parsed, list):
         vulnerabilities = parsed

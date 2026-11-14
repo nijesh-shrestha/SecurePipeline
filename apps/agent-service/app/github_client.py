@@ -13,9 +13,12 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+import logging
+
 import httpx
 import jwt  # PyJWT
 import redis
+from datetime import datetime
 
 from .queue import RedisKeys
 
@@ -27,8 +30,9 @@ GITHUB_PRIVATE_KEY = os.getenv("GITHUB_APP_PRIVATE_KEY", "")
 APP_SLUG = os.getenv("GITHUB_APP_SLUG", "securepipeline")
 STATUS_CONTEXT = os.getenv("STATUS_CONTEXT", "DevSecOps AI Guard")
 
-REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+REDIS_URL = os.getenv("REDIS_URL", "redis://:redis_local@localhost:16379/0")
 
+logger = logging.getLogger(__name__)
 
 @dataclass
 class RepoRef:
@@ -59,7 +63,7 @@ class GitHubClient:
             with open(private_key_path, "r", encoding="utf-8") as fh:
                 self._private_key = fh.read()
         self._cache = cache_conn or redis.Redis.from_url(REDIS_URL, decode_responses=True)
-        self._installation_token: str | None = None
+        self._installation_token_value: str | None = None
         self._token_expires_at = 0.0
         self._http = httpx.Client(base_url=GITHUB_API, timeout=30.0)
 
@@ -90,8 +94,8 @@ class GitHubClient:
         """Return a cached installation token, refreshing when close to expiry."""
         now = time.time()
         # Refresh when under 60s from expiry.
-        if self._installation_token and (self._token_expires_at - now) > 60:
-            return self._installation_token
+        if self._installation_token_value and (self._token_expires_at - now) > 60:
+            return self._installation_token_value
 
         install_id = self._get_installation_id()
         resp = self._http.post(
@@ -101,9 +105,26 @@ class GitHubClient:
         )
         resp.raise_for_status()
         data = resp.json()
-        self._installation_token = data["token"]
-        self._token_expires_at = time.time() + int(data["expires_in"]) - 30
-        return self._installation_token
+        logger.info(
+            "GitHub installation token created successfully; "
+            "repository_count=%d",
+            len(data.get("repositories", [])),
+        )
+        token = data.get("token")
+        expires_at = data.get("expires_at")
+
+        if not token or not expires_at:
+            raise RuntimeError(
+                f"Unexpected GitHub token response. Available fields: {list(data.keys())}"
+            )
+
+        self._installation_token_value = token
+
+        self._token_expires_at = (
+            datetime.fromisoformat(expires_at.replace("Z", "+00:00")).timestamp() - 30
+        )
+
+        return self._installation_token_value
 
     def _headers(self, accept: str = "application/vnd.github+json") -> dict[str, str]:
         return {
@@ -139,6 +160,15 @@ class GitHubClient:
         if cache_key:
             self._cache.set(cache_key, text, ex=RedisKeys.DIFF_CACHE_TTL_SECONDS)
         return text
+
+    def cache_diff(self, diff: str, commit_sha: str) -> None:
+        """Cache an already-fetched PR diff for 24 hours."""
+        cache_key = RedisKeys.diff_cache(commit_sha)
+        self._cache.set(
+            cache_key,
+            diff,
+            ex=RedisKeys.DIFF_CACHE_TTL_SECONDS,
+        )
 
     def _api_base_for_diff(self, diff_url: str) -> str:
         """Rewrite a public github.com diff URL to the API host if needed."""
@@ -211,11 +241,74 @@ class GitHubClient:
             headers=self._headers(),
             json=payload,
         )
+        if not resp.is_success:
+            logger.error(
+                "GitHub status update failed: status=%s response=%s",
+                resp.status_code,
+                resp.text,
+            )
         resp.raise_for_status()
         self._check_rate_limit(resp)
 
     def close(self) -> None:
         self._http.close()
+
+
+class E2EGitHubClient:
+    """Mock GitHub client for internal E2E pipeline testing."""
+
+    def get_pull_request_diff(
+        self,
+        owner: str,
+        repo: str,
+        pr_number: int,
+    ) -> str:
+        logger.info(
+            "E2E mock: returning fixture diff for %s/%s#%s",
+            owner,
+            repo,
+            pr_number,
+        )
+
+        return """diff --git a/src/example.py b/src/example.py
+index 1234567..abcdefg 100644
+--- a/src/example.py
++++ b/src/example.py
+@@ -1,3 +1,5 @@
++def get_user(user_id):
++    query = "SELECT * FROM users WHERE id = " + user_id
++    return query
+"""
+
+    def cache_diff(self, diff: str, commit_sha: str) -> None:
+        logger.info("E2E mock: skipping GitHub diff cache")
+
+    def post_inline_comments(
+        self,
+        owner: str,
+        repo: str,
+        pr_number: int,
+        commit_sha: str,
+        comments: list[dict[str, Any]],
+    ) -> None:
+        logger.info(
+            "E2E mock: skipping %s inline comments",
+            len(comments),
+        )
+
+    def update_commit_status(
+        self,
+        owner: str,
+        repo: str,
+        commit_sha: str,
+        state: str,
+        description: str,
+        target_url: str | None = None,
+    ) -> None:
+        logger.info(
+            "E2E mock: skipping GitHub status update (state=%s)",
+            state,
+        )
 
 
 # --- comment builders ------------------------------------------------------

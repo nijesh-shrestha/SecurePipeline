@@ -13,7 +13,7 @@ from typing import Any
 
 import redis
 
-REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+REDIS_URL = os.getenv("REDIS_URL", "redis://:redis_local@localhost:16379/0")
 
 
 class RedisKeys:
@@ -22,6 +22,7 @@ class RedisKeys:
     EVENTS_CHANNEL = "agent:events"
     AGENT_SESSION_TTL_SECONDS = 60 * 60 * 2  # 2h
     DIFF_CACHE_TTL_SECONDS = 60 * 60 * 24  # 24h
+    REVIEW_LOCK_TTL_SECONDS = 300
 
     @staticmethod
     def agent_session(pr_id: int) -> str:
@@ -36,6 +37,87 @@ def get_redis() -> redis.Redis:
     return redis.Redis.from_url(REDIS_URL, decode_responses=True)
 
 
+def acquire_review_lock(
+    repo_id: int,
+    pr_number: int,
+    commit_sha: str,
+    token: str,
+    conn: redis.Redis | None = None,
+    ttl: int = RedisKeys.REVIEW_LOCK_TTL_SECONDS,
+) -> bool:
+    """Acquire an exclusive lock for a repository PR commit."""
+    conn = conn or get_redis()
+
+    key = f"lock:pr-review:{repo_id}:{pr_number}:{commit_sha}"
+
+    return bool(
+        conn.set(
+            key,
+            token,
+            nx=True,
+            ex=ttl,
+        )
+    )
+
+
+def release_review_lock(
+    repo_id: int,
+    pr_number: int,
+    commit_sha: str,
+    token: str,
+    conn: redis.Redis | None = None,
+) -> bool:
+    """Release a lock only if the caller still owns it."""
+    conn = conn or get_redis()
+
+    key = f"lock:pr-review:{repo_id}:{pr_number}:{commit_sha}"
+
+    release_script = """
+    if redis.call('GET', KEYS[1]) == ARGV[1] then
+        return redis.call('DEL', KEYS[1])
+    end
+    return 0
+    """
+
+    return bool(
+        conn.eval(
+            release_script,
+            1,
+            key,
+            token,
+        )
+    )
+
+def renew_review_lock(
+    repo_id: int,
+    pr_number: int,
+    commit_sha: str,
+    token: str,
+    conn: redis.Redis | None = None,
+    ttl: int = RedisKeys.REVIEW_LOCK_TTL_SECONDS,
+) -> bool:
+    """Extend the lock only if the caller still owns it."""
+    conn = conn or get_redis()
+
+    key = f"lock:pr-review:{repo_id}:{pr_number}:{commit_sha}"
+
+    renew_script = """
+    if redis.call('GET', KEYS[1]) == ARGV[1] then
+        return redis.call('EXPIRE', KEYS[1], ARGV[2])
+    end
+    return 0
+    """
+
+    return bool(
+        conn.eval(
+            renew_script,
+            1,
+            key,
+            token,
+            ttl,
+        )
+    )
+
 # --- queue ------------------------------------------------------------------
 
 
@@ -46,9 +128,9 @@ def enqueue_pr_job(job: dict[str, Any], conn: redis.Redis | None = None) -> None
 
 
 def pop_pr_job(conn: redis.Redis | None = None, timeout: int = 5) -> dict[str, Any] | None:
-    """Blocking dequeue of the next PR job from pr:queue (BLPOP pairs with wallet LPUSH)."""
+    """Blocking FIFO dequeue; pairs with LPUSH."""
     conn = conn or get_redis()
-    item = conn.blpop(RedisKeys.PR_QUEUE, timeout=timeout)
+    item = conn.brpop(RedisKeys.PR_QUEUE, timeout=timeout)
     if item is None:
         return None
     _, raw = item
