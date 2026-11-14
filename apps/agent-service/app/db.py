@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from psycopg_pool import ConnectionPool
+from psycopg import sql
+from psycopg.types.json import Jsonb
 
 DATABASE_URL = os.getenv(
     "DATABASE_URL",
@@ -107,18 +109,66 @@ def upsert_repository(
 def create_report(
     repo_id: int, pr_number: int, commit_sha: str, diff: str | None = None
 ) -> str:
-    """Insert a PENDING review_report row; returns its UUID string."""
+    """
+    Create a review report or reuse the existing report for the same PR commit.
+
+    Returns the report UUID string.
+    """
     pool = init_pool()
+
     with pool.connection() as conn:
         row = conn.execute(
             """
-            INSERT INTO review_reports (repo_id, pr_number, commit_sha, diff, status)
+            INSERT INTO review_reports (
+                repo_id,
+                pr_number,
+                commit_sha,
+                diff,
+                status
+            )
             VALUES (%s, %s, %s, %s, 'PENDING')
+            ON CONFLICT (repo_id, pr_number, commit_sha)
+            DO NOTHING
             RETURNING id
             """,
             (repo_id, pr_number, commit_sha, diff),
         ).fetchone()
+
+        if row is None:
+            row = conn.execute(
+                """
+                SELECT id
+                FROM review_reports
+                WHERE repo_id = %s
+                  AND pr_number = %s
+                  AND commit_sha = %s
+                """,
+                (repo_id, pr_number, commit_sha),
+            ).fetchone()
+
+    if row is None:
+        raise RuntimeError(
+            f"Unable to create or retrieve report for PR #{pr_number}"
+        )
+
     return str(row[0])
+
+
+def get_report_status(report_id: str) -> str | None:
+    """Return the current status of a review report."""
+    pool = init_pool()
+
+    with pool.connection() as conn:
+        row = conn.execute(
+            """
+            SELECT status
+            FROM review_reports
+            WHERE id = %s
+            """,
+            (report_id,),
+        ).fetchone()
+
+    return row[0] if row else None
 
 
 def update_report(
@@ -133,29 +183,49 @@ def update_report(
 ) -> None:
     """Update selected fields of a review_report row."""
     pool = init_pool()
-    assignments: list[str] = []
-    params: list[Any] = []
+
+    updates: list[tuple[str, Any]] = []
+
     if status is not None:
-        assignments.append("status = %s")
-        params.append(status)
+        updates.append(("status", status))
+
     if vulnerabilities is not None:
-        assignments.append("vulnerabilities = %s::jsonb")
-        params.append(vulnerabilities)
+        updates.append(("vulnerabilities", Jsonb(vulnerabilities)))
+
     if performance_issues is not None:
-        assignments.append("performance_issues = %s::jsonb")
-        params.append(performance_issues)
+        updates.append(("performance_issues", Jsonb(performance_issues)))
+
     if generated_tests is not None:
-        assignments.append("generated_tests = %s")
-        params.append(generated_tests)
+        updates.append(("generated_tests", generated_tests))
+
     if diff is not None:
-        assignments.append("diff = %s")
-        params.append(diff)
+        updates.append(("diff", diff))
+
     if execution_time_ms is not None:
-        assignments.append("execution_time_ms = %s")
-        params.append(execution_time_ms)
-    if not assignments:
+        updates.append(("execution_time_ms", execution_time_ms))
+
+    if not updates:
         return
-    assignments.append("updated_at = CURRENT_TIMESTAMP")
+
+    assignments = [
+        sql.SQL("{} = {}").format(
+            sql.Identifier(column),
+            sql.SQL("%s::jsonb") if column in {
+                "vulnerabilities",
+                "performance_issues",
+            } else sql.SQL("%s"),
+        )
+        for column, _ in updates
+    ]
+
+    query = sql.SQL(
+        "UPDATE review_reports SET {} , updated_at = CURRENT_TIMESTAMP WHERE id = %s"
+    ).format(sql.SQL(", ").join(assignments))
+
+    params = [value for _, value in updates]
     params.append(report_id)
+
     with pool.connection() as conn:
-        conn.execute(f"UPDATE review_reports SET {', '.join(assignments)} WHERE id = %s", params)
+        # Reviewed: query uses psycopg.sql composition with controlled identifiers
+        # and parameterized values. No untrusted SQL fragments are accepted.
+        conn.execute(query, params)  # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query

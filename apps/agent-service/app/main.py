@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 
 import redis
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, logger
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
@@ -20,9 +20,9 @@ from . import db
 
 DATABASE_URL = os.getenv(
     "DATABASE_URL",
-    "postgresql://devsecops:devsecops_local@localhost:5432/devsecops_db",
+    "postgresql://devsecops:devsecops_local@localhost:5433/devsecops_db",
 )
-REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+REDIS_URL = os.getenv("REDIS_URL", "redis://:redis_local@localhost:16379/0")
 
 _db: ConnectionPool | None = None
 _redis_client: redis.Redis | None = None
@@ -45,7 +45,7 @@ async def lifespan(_app: FastAPI):
     try:
         db.ensure_schema()
     except Exception:  # noqa: BLE001 — readiness will surface it
-        pass
+        logger.exception("Agent worker crashed")
 
     # Run the ADK worker in-process for the single-container compose setup.
     if os.getenv("START_WORKER", "0") == "1":
@@ -55,7 +55,7 @@ async def lifespan(_app: FastAPI):
             try:
                 worker_mod.run_forever()
             except Exception:  # noqa: BLE001
-                pass
+                logger.exception("Agent worker crashed")
 
         _worker_thread = threading.Thread(target=_run, daemon=True, name="adk-worker")
         _worker_thread.start()
@@ -329,10 +329,12 @@ def _report_row_to_dict(row: tuple, include_detail: bool = False) -> dict:
         "repo_name": row[8],
         "vulnerabilities": json.loads(row[9] or "[]"),
         "performance_issues": json.loads(row[10] or "[]"),
-        "diff": row[11],
+        "diff": row[11] if not include_detail else row[12],
     }
+
     if include_detail:
-        payload["generated_tests"] = row[12]
+        payload["generated_tests"] = row[11]
+
     return payload
 
 
