@@ -11,7 +11,6 @@ import {
   type ReactNode,
 } from 'react';
 import { io, type Socket } from 'socket.io-client';
-import { publicConfig } from '@/lib/config';
 import { getClientToken } from '@/lib/auth';
 import type { AgentEvent } from '@/lib/types';
 
@@ -33,26 +32,52 @@ export function SocketProvider({ children }: { children: ReactNode }) {
   const socketRef = useRef<Socket | null>(null);
 
   useEffect(() => {
-    const socket = io(publicConfig.socketUrl, {
-      path: '/events',
-      transports: ['websocket', 'polling'],
-      auth: { apiKey: getClientToken() },
-    });
-    socketRef.current = socket;
+    let socket: Socket | null = null;
+    let cancelled = false;
 
-    socket.on('connect', () => setConnection('connected'));
-    socket.on('disconnect', () => setConnection('disconnected'));
-    socket.on('connect_error', () => setConnection('disconnected'));
-    socket.on('agent_event', (event: AgentEvent) => {
-      setEvents((prev) => [event, ...prev].slice(0, 200));
-    });
+    async function connectSocket() {
+      try {
+        const response = await fetch('/api/runtime-config', {
+          cache: 'no-store',
+        });
+
+        if (!response.ok) {
+          throw new Error('Failed to load runtime configuration');
+        }
+
+        const runtimeConfig: { socketUrl: string } = await response.json();
+
+        if (cancelled) return;
+
+        socket = io(runtimeConfig.socketUrl, {
+          path: '/events',
+          transports: ['websocket', 'polling'],
+          auth: { apiKey: getClientToken() },
+        });
+
+        socketRef.current = socket;
+
+        socket.on('connect', () => setConnection('connected'));
+        socket.on('disconnect', () => setConnection('disconnected'));
+        socket.on('connect_error', () => setConnection('disconnected'));
+        socket.on('agent_event', (event: AgentEvent) => {
+          setEvents((prev) => [event, ...prev].slice(0, 200));
+        });
+      } catch {
+        if (!cancelled) {
+          setConnection('disconnected');
+        }
+      }
+    }
+
+    void connectSocket();
 
     return () => {
-      socket.disconnect();
+      cancelled = true;
+      socket?.disconnect();
       socketRef.current = null;
     };
   }, []);
-
   const latestForPr = useCallback(
     (prId: number) => events.find((e) => e.pr_id === prId),
     [events],

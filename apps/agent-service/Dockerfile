@@ -25,12 +25,14 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # Non-root user per least-privilege
-RUN addgroup --system --gid 1001 python \
-    && adduser --system --uid 1001 --ingroup python pythonuser
+RUN addgroup --system --gid 10001 python \
+    && adduser --system --uid 10001 --ingroup python pythonuser
 
 COPY --from=builder /opt/venv /opt/venv
 COPY app ./app
 
 USER pythonuser
 EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD wget --quiet --tries=1 --spider http://127.0.0.1:8000/healthz || exit 1
 CMD ["python", "-m", "app.main"]

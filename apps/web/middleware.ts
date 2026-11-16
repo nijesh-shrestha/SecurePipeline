@@ -1,7 +1,12 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { isValidToken, TOKEN_COOKIE } from '@/lib/auth';
 
-const PUBLIC_PATHS = ['/login', '/api/auth/login'];
+const PUBLIC_PATHS = [
+  '/login',
+  '/api/auth/login',
+  '/api/healthz',
+  '/api/runtime-config',
+];  
 
 export function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
@@ -16,7 +21,7 @@ export function middleware(req: NextRequest) {
 
   if (PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(`${p}/`))) {
     // Already authenticated users skip the login page.
-    if (isValidToken(token) && pathname.startsWith('/login')) {
+    if (isValidToken(token) && pathname.startsWith('/login')) { 
       return NextResponse.redirect(new URL('/', req.url));
     }
     return NextResponse.next();

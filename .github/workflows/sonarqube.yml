@@ -1,0 +1,59 @@
+
+name: SonarQube Cloud Analysis
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  sonarqube:
+    name: SonarQube Cloud Analysis
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate SonarQube configuration
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_ORGANIZATION: ${{ vars.SONAR_ORGANIZATION }}
+          SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
+        run: |
+          test -n "$SONAR_TOKEN" || {
+            echo "::error::SONAR_TOKEN secret is missing"
+            exit 1
+          }
+
+          test -n "$SONAR_ORGANIZATION" || {
+            echo "::error::SONAR_ORGANIZATION variable is missing"
+            exit 1
+          }
+
+          test -n "$SONAR_PROJECT_KEY" || {
+            echo "::error::SONAR_PROJECT_KEY variable is missing"
+            exit 1
+          }
+
+      - name: SonarQube Cloud Scan
+        uses: SonarSource/sonarqube-scan-action@v8.3.0
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          args: >
+            -Dsonar.organization=${{ vars.SONAR_ORGANIZATION }}
+            -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY }}
+            -Dsonar.sources=apps/gateway/src,apps/web,apps/agent-service/app
+            -Dsonar.exclusions=**/node_modules/**,**/.next/**,**/dist/**,**/build/**,**/.venv/**,**/venv/**,**/__pycache__/**,**/coverage/**,**/*.min.js,**/*.map,**/*.test.ts,**/*.spec.ts,**/test_*.py,**/*_test.py,**/tests/**
+            -Dsonar.python.version=3.11
+            -Dsonar.sourceEncoding=UTF-8
+            -Dsonar.qualitygate.wait=true
