@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import threading
 from typing import Any
 
 from psycopg_pool import ConnectionPool
@@ -17,46 +18,41 @@ from psycopg.types.json import Jsonb
 
 DATABASE_URL = os.getenv(
     "DATABASE_URL",
-    "postgresql://devsecops:devsecops_local@localhost:5432/devsecops_db",
+    "postgresql://devsecops:devsecops_local@localhost:5433/devsecops_db",
 )
 
 # Path to the idempotent DDL. Re-run on boot if tables are missing.
 _INIT_DB_SQL = Path(__file__).resolve().parents[2] / "scripts" / "init-db.sql"
 
 _pool: ConnectionPool | None = None
+_pool_lock = threading.Lock()
 
 
 def init_pool(max_size: int = 4) -> ConnectionPool:
-    """Create (or return the existing) connection pool. Idempotent."""
+    """Create or return the shared connection pool safely."""
     global _pool
-    if _pool is None:
-        _pool = ConnectionPool(
-            conninfo=DATABASE_URL,
-            min_size=1,
-            max_size=max_size,
-            open=True,
-            timeout=5,
-        )
-    return _pool
+
+    with _pool_lock:
+        if _pool is None:
+            _pool = ConnectionPool(
+                conninfo=DATABASE_URL,
+                min_size=1,
+                max_size=max_size,
+                open=True,
+                timeout=5,
+            )
+
+        return _pool
 
 
 def close_pool() -> None:
+    """Close the shared pool safely."""
     global _pool
-    if _pool is not None:
-        _pool.close()
-        _pool = None
 
-
-def ensure_schema() -> None:
-    """Run init-db.sql on a fresh DB so the agent service is self-bootstrapping.
-
-    The DDL is idempotent (CREATE IF NOT EXISTS), so re-running is safe.
-    """
-    pool = init_pool()
-    if not _INIT_DB_SQL.exists():
-        return  # schema owned by compose entrypoint; nothing local to run
-    with pool.connection() as conn:
-        conn.execute(_INIT_DB_SQL.read_text())
+    with _pool_lock:
+        if _pool is not None:
+            _pool.close()
+            _pool = None
 
 
 def search_security_rules(
