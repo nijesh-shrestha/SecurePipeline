@@ -6,10 +6,7 @@ metadata:
   labels:
     {{- include "securepipeline.labels" . | nindent 4 }}
 data:
-  # Shared connection strings reference services by their in-namespace DNS names.
-  # Passwords are injected from the Secret via envFrom in each Deployment.
-  REDIS_URL: "redis://:$(REDIS_PASSWORD)@{{ include "securepipeline.fullname" . }}-redis:6379/0"
-  DATABASE_URL: "postgresql://devsecops:$(POSTGRES_PASSWORD)@{{ include "securepipeline.fullname" . }}-postgres:5432/devsecops_db"
   SOCKET_CORS_ORIGIN: "http://{{ .Values.web.ingress.host }}"
-  NEXT_PUBLIC_GATEWAY_URL: "http://{{ .Values.gateway.ingress.host }}"
   NEXT_PUBLIC_SOCKET_URL: "http://{{ .Values.gateway.ingress.host }}"
+  AGENT_SERVICE_URL: "http://{{ include "securepipeline.fullname" . }}-agent:{{ .Values.agentService.port }}"
+  GATEWAY_URL: "http://{{ include "securepipeline.fullname" . }}-gateway:{{ .Values.gateway.port }}"

@@ -37,16 +37,31 @@ spec:
           ports:
             - name: http
               containerPort: {{ .Values.web.port }}
-          envFrom:
-            - configMapRef:
-                name: {{ include "securepipeline.fullname" . }}-config
-            - secretRef:
-                name: {{ .Values.secrets.existingSecret }}
           env:
             - name: PORT
               value: {{ .Values.web.port | quote }}
             - name: NEXTAUTH_URL
               value: "http://{{ .Values.web.ingress.host }}"
+            - name: NEXT_PUBLIC_SOCKET_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "securepipeline.fullname" . }}-config
+                  key: NEXT_PUBLIC_SOCKET_URL
+            - name: AGENT_SERVICE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "securepipeline.fullname" . }}-config
+                  key: AGENT_SERVICE_URL
+            - name: GATEWAY_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "securepipeline.fullname" . }}-config
+                  key: GATEWAY_URL
+            - name: NEXTAUTH_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret }}
+                  key: NEXTAUTH_SECRET
           volumeMounts:
             - name: tmp
               mountPath: /tmp

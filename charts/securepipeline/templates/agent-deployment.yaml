@@ -37,16 +37,53 @@ spec:
           ports:
             - name: http
               containerPort: {{ .Values.agentService.port }}
-          envFrom:
-            - configMapRef:
-                name: {{ include "securepipeline.fullname" . }}-config
-            - secretRef:
-                name: {{ .Values.secrets.existingSecret }}
           env:
             - name: PORT
               value: {{ .Values.agentService.port | quote }}
             - name: PYTHONUNBUFFERED
               value: "1"
+
+            # AI credentials
+            - name: GEMINI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret }}
+                  key: GEMINI_API_KEY
+            - name: GROQ_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret }}
+                  key: GROQ_API_KEY
+
+            # GitHub App credentials
+            - name: GITHUB_APP_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret }}
+                  key: GITHUB_APP_ID
+            - name: GITHUB_APP_PRIVATE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret }}
+                  key: GITHUB_APP_PRIVATE_KEY
+
+            # Database and Redis credentials
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret }}
+                  key: POSTGRES_PASSWORD
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret }}
+                  key: REDIS_PASSWORD
+
+            # Construct connection URLs using the injected credentials
+            - name: DATABASE_URL
+              value: "postgresql://devsecops:$(POSTGRES_PASSWORD)@{{ include "securepipeline.fullname" . }}-postgres:{{ .Values.postgres.port }}/devsecops_db"
+            - name: REDIS_URL
+              value: "redis://:$(REDIS_PASSWORD)@{{ include "securepipeline.fullname" . }}-redis:{{ .Values.redis.port }}/0"
           volumeMounts:
             - name: tmp
               mountPath: /tmp

@@ -19,6 +19,7 @@ secrets:
     nextAuthSecret: "replace-me-nextauth-secret"
   agent:
     geminiApiKey: "replace-me-gemini"
+    groqApiKey: "replace-me-groq"
     githubAppId: "replace-me-app-id"
     githubAppPrivateKey: |
       -----BEGIN RSA PRIVATE KEY-----
@@ -88,7 +89,7 @@ web:
 postgres:
   enabled: true
   image:
-    repository: pgvector/pgvector
+    repository: docker.io/pgvector/pgvector
     tag: pg16
   port: 5432
   # Size the PVC for the pgvector postgres data volume

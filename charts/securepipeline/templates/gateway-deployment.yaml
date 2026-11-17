@@ -37,16 +37,33 @@ spec:
           ports:
             - name: http
               containerPort: {{ .Values.gateway.port }}
-          envFrom:
-            - configMapRef:
-                name: {{ include "securepipeline.fullname" . }}-config
-            - secretRef:
-                name: {{ .Values.secrets.existingSecret }}
           env:
             - name: PORT
               value: {{ .Values.gateway.port | quote }}
             - name: NODE_ENV
-              value: {{ .Values.global.environment }}
+              value: {{ .Values.global.environment | quote }}
+            - name: SOCKET_CORS_ORIGIN
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "securepipeline.fullname" . }}-config
+                  key: SOCKET_CORS_ORIGIN
+            - name: GITHUB_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret }}
+                  key: GITHUB_WEBHOOK_SECRET
+            - name: NEXTAUTH_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret }}
+                  key: NEXTAUTH_SECRET
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret }}
+                  key: REDIS_PASSWORD
+            - name: REDIS_URL
+              value: "redis://:$(REDIS_PASSWORD)@{{ include "securepipeline.fullname" . }}-redis:{{ .Values.redis.port }}/0"
           volumeMounts:
             - name: tmp
               mountPath: /tmp

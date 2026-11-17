@@ -23,6 +23,7 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 999
+        runAsGroup: 999
         fsGroup: 999
         seccompProfile:
           type: RuntimeDefault
@@ -50,9 +51,6 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.secrets.existingSecret }}
                   key: POSTGRES_PASSWORD
-          envFrom:
-            - configMapRef:
-                name: {{ include "securepipeline.fullname" . }}-config
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data
