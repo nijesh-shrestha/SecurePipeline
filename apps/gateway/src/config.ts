@@ -10,5 +10,5 @@ export const config = {
   githubWebhookSecret: process.env.GITHUB_WEBHOOK_SECRET ?? '',
   redisUrl: process.env.REDIS_URL ?? 'redis://:redis_local@localhost:16379/0',
   socketCorsOrigin: process.env.SOCKET_CORS_ORIGIN ?? 'http://localhost:3000',
-  nextAuthSecret: process.env.NEXTAUTH_SECRET ?? '',
+  agentServiceUrl: process.env.AGENT_SERVICE_URL ?? 'http://localhost:8000',
 } as const;

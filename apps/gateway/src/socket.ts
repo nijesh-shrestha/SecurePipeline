@@ -1,7 +1,7 @@
 /**
  * Socket.io /events namespace — M3.3
  *
- * - Auth: validates `x-api-key` query param (shared token from NEXTAUTH_SECRET).
+ * - Auth: validates the HTTP-only session cookie through the agent service.
  * - On connect: joins `pr:{pr_id}` room (targeted) + `dashboard` room (global).
  * - Subscribes to Redis `agent:events` Pub/Sub and re-emits to connected clients.
  *
@@ -28,22 +28,51 @@ export function initSocketServer(httpServer: HttpServer): Server {
     transports: ['websocket', 'polling'],
   });
 
-  // --- Auth middleware ---
-  io.use((socket: Socket, next) => {
-    const apiKey =
-      socket.handshake.auth.apiKey ??
-      socket.handshake.query.apiKey;
+    // --- Database-backed session authentication ---
+  io.use(async (socket: Socket, next) => {
+    const cookieHeader = socket.handshake.headers.cookie ?? '';
 
-    if (!config.nextAuthSecret) {
-      // Dev mode: skip auth when secret is not configured.
-      next();
-      return;
+    const sessionCookie = cookieHeader
+      .split(';')
+      .map((part) => part.trim())
+      .find((part) => part.startsWith('securepipeline_session='));
+
+    if (!sessionCookie) {
+      return next(new Error('unauthorized'));
     }
 
-    if (apiKey === config.nextAuthSecret) {
-      next();
-    } else {
-      next(new Error('unauthorized'));
+    try {
+      const response = await fetch(
+        `${config.agentServiceUrl}/api/v1/auth/me`,
+        {
+          method: 'GET',
+          headers: {
+            Cookie: sessionCookie,
+          },
+          signal: AbortSignal.timeout(3000),
+        },
+      );
+
+      if (response.status === 401 || response.status === 403) {
+        return next(new Error('unauthorized'));
+      }
+
+      if (!response.ok) {
+        logger.error(
+          { status: response.status },
+          'socket_session_validation_failed',
+        );
+        return next(new Error('authentication_unavailable'));
+      }
+
+      const user = await response.json();
+
+      socket.data.user = user;
+
+      return next();
+    } catch {
+      logger.error('socket_session_validation_unavailable');
+      return next(new Error('authentication_unavailable'));
     }
   });
 
