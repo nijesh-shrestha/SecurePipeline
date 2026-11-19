@@ -44,6 +44,7 @@ async def lifespan(_app: FastAPI):
     try:
         # Verify Redis before startup completes.
         _redis_client.ping()
+        _app.state.redis = _redis_client
 
         from .migrations import run_migrations
         run_migrations(_db)
@@ -123,7 +124,6 @@ async def readyz() -> HealthStatus:
     if _redis_client is not None:
         try:
             _redis_client.ping()
-            _app.state.redis = _redis_client
             checks["redis"] = "up"
         except Exception:
             checks["redis"] = "down"

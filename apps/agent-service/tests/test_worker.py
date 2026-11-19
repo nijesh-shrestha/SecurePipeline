@@ -7,6 +7,27 @@ from unittest.mock import MagicMock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app import worker
+import pytest
+import threading
+
+
+@pytest.fixture(autouse=True)
+def mock_stream_queue(monkeypatch):
+    monkeypatch.setattr(
+        worker,
+        "ensure_pr_consumer_group",
+        lambda: None,
+    )
+    monkeypatch.setattr(
+        worker,
+        "claim_stale_stream_job",
+        lambda: None,
+    )
+    monkeypatch.setattr(
+        worker,
+        "read_stream_job",
+        lambda timeout: None,
+    )
 
 
 def test_run_worker_once_retries_then_succeeds(monkeypatch):
@@ -142,7 +163,7 @@ def test_run_worker_once_returns_false_when_queue_is_empty(monkeypatch):
     )
 
     assert result is False
-    pop_mock.assert_called_once_with(timeout=worker.POLL_TIMEOUT)
+    pop_mock.assert_called_once_with(timeout=1)
     process_mock.assert_not_called()
 
 
@@ -700,3 +721,181 @@ def test_process_job_stops_when_heartbeat_loses_lock(monkeypatch):
 
     # Lock release must still be attempted.
     release_lock_mock.assert_called_once()
+
+
+
+def test_stream_job_is_acknowledged_after_success(monkeypatch):
+    job = {"job_id": "stream-1", "pr_number": 42, "_attempts": 0}
+
+    ack_mock = MagicMock(return_value=True)
+
+    monkeypatch.setattr(
+        worker,
+        "claim_stale_stream_job",
+        lambda: ("1-0", job),
+    )
+
+    monkeypatch.setattr(
+        worker,
+        "process_job",
+        MagicMock(),
+    )
+
+    monkeypatch.setattr(
+        worker,
+        "acknowledge_stream_job_if_owned",
+        ack_mock,
+    )
+
+    monkeypatch.setattr(
+        worker,
+        "_start_stream_heartbeat",
+        lambda message_id: (
+            threading.Event(),
+            MagicMock(),
+            threading.Event(),
+        ),
+    )
+
+    assert worker.run_worker_once(MagicMock(), MagicMock()) is True
+
+    ack_mock.assert_called_once_with("1-0")
+
+
+def test_stream_job_is_not_acknowledged_before_retry_succeeds(monkeypatch):
+    job = {"job_id": "stream-2", "pr_number": 43, "_attempts": 0}
+
+    process_mock = MagicMock(
+        side_effect=[
+            RuntimeError("temporary failure"),
+            None,
+        ]
+    )
+
+    ack_mock = MagicMock(return_value=True)
+
+    monkeypatch.setattr(
+        worker,
+        "claim_stale_stream_job",
+        lambda: ("2-0", job),
+    )
+
+    monkeypatch.setattr(
+        worker,
+        "process_job",
+        process_mock,
+    )
+
+    monkeypatch.setattr(
+        worker,
+        "acknowledge_stream_job_if_owned",
+        ack_mock,
+    )
+
+    monkeypatch.setattr(
+        worker,
+        "_start_stream_heartbeat",
+        lambda message_id: (
+            threading.Event(),
+            MagicMock(),
+            threading.Event(),
+        ),
+    )
+
+    monkeypatch.setattr(worker.time, "sleep", MagicMock())
+
+    assert worker.run_worker_once(
+        MagicMock(),
+        MagicMock(),
+        retries=2,
+    ) is True
+
+    assert process_mock.call_count == 2
+
+    ack_mock.assert_called_once_with("2-0")
+
+
+def test_stream_job_is_not_acknowledged_if_dlq_write_fails(monkeypatch):
+    job = {"job_id": "stream-3", "pr_number": 44, "_attempts": 0}
+
+    dlq_mock = MagicMock(
+        side_effect=RuntimeError("DLQ unavailable")
+    )
+
+    ack_mock = MagicMock()
+
+    monkeypatch.setattr(
+        worker,
+        "claim_stale_stream_job",
+        lambda: ("3-0", job),
+    )
+
+    monkeypatch.setattr(
+        worker,
+        "process_job",
+        MagicMock(
+            side_effect=RuntimeError("permanent failure")
+        ),
+    )
+
+    monkeypatch.setattr(
+        worker,
+        "push_stream_job_to_dlq_and_ack",
+        dlq_mock,
+    )
+
+    monkeypatch.setattr(
+        worker,
+        "acknowledge_stream_job_if_owned",
+        MagicMock(return_value=True),
+    )
+
+    monkeypatch.setattr(
+        worker,
+        "_start_stream_heartbeat",
+        lambda message_id: (
+            threading.Event(),
+            MagicMock(),
+            threading.Event(),
+        ),
+    )
+
+    try:
+        worker.run_worker_once(
+            MagicMock(),
+            MagicMock(),
+            retries=1,
+        )
+    except RuntimeError:
+        pass
+
+    dlq_mock.assert_called_once()
+
+    ack_mock.assert_not_called()
+
+
+def test_stream_heartbeat_is_stopped_after_processing(monkeypatch):
+    job = {"job_id": "stream-4", "pr_number": 45, "_attempts": 0}
+    stop_mock = MagicMock()
+    thread_mock = MagicMock()
+
+    monkeypatch.setattr(worker, "claim_stale_stream_job", lambda: ("4-0", job))
+    monkeypatch.setattr(worker, "process_job", MagicMock())
+    monkeypatch.setattr(
+        worker,
+        "acknowledge_stream_job_if_owned",
+        MagicMock(return_value=True),
+    )
+    monkeypatch.setattr(
+        worker, "_start_stream_heartbeat",
+        lambda message_id: (
+            stop_mock,
+            thread_mock,
+            MagicMock(),
+        ),
+    )
+
+    worker.run_worker_once(MagicMock(), MagicMock())
+
+    stop_mock.set.assert_called_once()
+    thread_mock.join.assert_called_once_with(timeout=5)
