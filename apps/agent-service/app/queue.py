@@ -12,6 +12,9 @@ from collections.abc import Callable
 from typing import Any
 
 import redis
+import socket
+import time
+import uuid
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://:redis_local@localhost:16379/0")
 
@@ -23,6 +26,8 @@ class RedisKeys:
     AGENT_SESSION_TTL_SECONDS = 60 * 60 * 2  # 2h
     DIFF_CACHE_TTL_SECONDS = 60 * 60 * 24  # 24h
     REVIEW_LOCK_TTL_SECONDS = 300
+    PR_STREAM = "pr:stream"
+    PR_STREAM_GROUP = "pr:workers"
 
     @staticmethod
     def agent_session(pr_id: int) -> str:
@@ -32,6 +37,14 @@ class RedisKeys:
     def diff_cache(commit_sha: str) -> str:
         return f"cache:diff:{commit_sha}"
 
+
+STREAM_CONSUMER = (
+    f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+)
+
+# Pending jobs become eligible for recovery after this idle period.
+STREAM_CLAIM_IDLE_MS = 10 * 60 * 1000
+STREAM_CLAIM_CURSOR = "0-0"
 
 def get_redis() -> redis.Redis:
     return redis.Redis.from_url(REDIS_URL, decode_responses=True)
@@ -188,3 +201,276 @@ def subscribe_agent_events(
     pubsub.subscribe(**{RedisKeys.EVENTS_CHANNEL: wrapped})
     thread = pubsub.run_in_thread(sleep_time=0.01, daemon=True)
     return pubsub, thread
+
+def ensure_pr_consumer_group(
+    conn: redis.Redis | None = None,
+) -> None:
+    """Create the PR worker consumer group if it does not exist."""
+    conn = conn or get_redis()
+
+    try:
+        conn.xgroup_create(
+            name=RedisKeys.PR_STREAM,
+            groupname=RedisKeys.PR_STREAM_GROUP,
+            id="0-0",
+            mkstream=True,
+        )
+    except redis.exceptions.ResponseError as exc:
+        if "BUSYGROUP" not in str(exc):
+            raise
+
+
+def enqueue_stream_job(
+    job: dict[str, Any],
+    conn: redis.Redis | None = None,
+) -> str:
+    """Add a PR job to the Redis Stream."""
+    conn = conn or get_redis()
+
+    return conn.xadd(
+        RedisKeys.PR_STREAM,
+        {"payload": json.dumps(job, sort_keys=True)},
+    )
+
+
+def read_stream_job(
+    conn: redis.Redis | None = None,
+    timeout: int = 5,
+) -> tuple[str, dict[str, Any]] | None:
+    """Read one new job through the consumer group."""
+    conn = conn or get_redis()
+
+    result = conn.xreadgroup(
+        groupname=RedisKeys.PR_STREAM_GROUP,
+        consumername=STREAM_CONSUMER,
+        streams={RedisKeys.PR_STREAM: ">"},
+        count=1,
+        block=timeout * 1000,
+    )
+
+    if not result:
+        return None
+
+    _, messages = result[0]
+    message_id, fields = messages[0]
+
+    return message_id, json.loads(fields["payload"])
+
+
+def claim_stale_stream_job(
+    conn: redis.Redis | None = None,
+) -> tuple[str, dict[str, Any]] | None:
+    """Recover abandoned jobs while continuing through the pending list."""
+    global STREAM_CLAIM_CURSOR
+
+    conn = conn or get_redis()
+
+    next_cursor, messages, _ = conn.xautoclaim(
+        name=RedisKeys.PR_STREAM,
+        groupname=RedisKeys.PR_STREAM_GROUP,
+        consumername=STREAM_CONSUMER,
+        min_idle_time=STREAM_CLAIM_IDLE_MS,
+        start_id=STREAM_CLAIM_CURSOR,
+        count=1,
+    )
+
+    STREAM_CLAIM_CURSOR = next_cursor
+
+    if not messages:
+        return None
+
+    message_id, fields = messages[0]
+    return message_id, json.loads(fields["payload"])
+
+
+def acknowledge_stream_job(
+    message_id: str,
+    conn: redis.Redis | None = None,
+) -> int:
+    """Acknowledge a completed stream job."""
+    conn = conn or get_redis()
+
+    return conn.xack(
+        RedisKeys.PR_STREAM,
+        RedisKeys.PR_STREAM_GROUP,
+        message_id,
+    )
+
+
+_HEARTBEAT_STREAM_JOB_SCRIPT = """
+local pending = redis.call(
+    'XPENDING',
+    KEYS[1],
+    ARGV[1],
+    ARGV[2],
+    ARGV[2],
+    1
+)
+
+if #pending == 0 or pending[1][2] ~= ARGV[3] then
+    return 0
+end
+
+local claimed = redis.call(
+    'XCLAIM',
+    KEYS[1],
+    ARGV[1],
+    ARGV[3],
+    0,
+    ARGV[2],
+    'JUSTID'
+)
+
+if #claimed == 0 then
+    return 0
+end
+
+return 1
+"""
+
+_ACK_STREAM_JOB_SCRIPT = """
+local pending = redis.call(
+    'XPENDING',
+    KEYS[1],
+    ARGV[1],
+    ARGV[2],
+    ARGV[2],
+    1
+)
+
+if #pending == 0 or pending[1][2] ~= ARGV[3] then
+    return 0
+end
+
+return redis.call('XACK', KEYS[1], ARGV[1], ARGV[2])
+"""
+
+_DLQ_AND_ACK_STREAM_JOB_SCRIPT = """
+local pending = redis.call(
+    'XPENDING',
+    KEYS[1],
+    ARGV[1],
+    ARGV[2],
+    ARGV[2],
+    1
+)
+
+if #pending == 0 or pending[1][2] ~= ARGV[3] then
+    return 0
+end
+
+local acknowledged = redis.call(
+    'XACK',
+    KEYS[1],
+    ARGV[1],
+    ARGV[2]
+)
+
+if acknowledged ~= 1 then
+    return 0
+end
+
+redis.call('LPUSH', KEYS[2], ARGV[4])
+
+return 1
+"""
+
+
+def heartbeat_stream_job(message_id: str, conn=None) -> bool:
+    conn = conn or get_redis()
+
+    result = conn.eval(
+        _HEARTBEAT_STREAM_JOB_SCRIPT,
+        1,
+        RedisKeys.PR_STREAM,
+        RedisKeys.PR_STREAM_GROUP,
+        message_id,
+        STREAM_CONSUMER,
+    )
+
+    return bool(result)
+
+def migrate_legacy_queue(
+    conn: redis.Redis | None = None,
+) -> int:
+    """Move existing pr:queue jobs into pr:stream without losing them."""
+    conn = conn or get_redis()
+
+    migration_script = """
+    local moved = 0
+
+    while true do
+        local payload = redis.call('RPOP', KEYS[1])
+
+        if not payload then
+            break
+        end
+
+        redis.call(
+            'XADD',
+            KEYS[2],
+            '*',
+            'payload',
+            payload
+        )
+
+        moved = moved + 1
+    end
+
+    return moved
+    """
+
+    return int(
+        conn.eval(
+            migration_script,
+            2,
+            RedisKeys.PR_QUEUE,
+            RedisKeys.PR_STREAM,
+        )
+    )
+
+
+def acknowledge_stream_job_if_owned(
+    message_id: str,
+    conn=None,
+) -> bool:
+    conn = conn or get_redis()
+
+    result = conn.eval(
+        _ACK_STREAM_JOB_SCRIPT,
+        1,
+        RedisKeys.PR_STREAM,
+        RedisKeys.PR_STREAM_GROUP,
+        message_id,
+        STREAM_CONSUMER,
+    )
+
+    return bool(result)
+
+
+def push_stream_job_to_dlq_and_ack(
+    message_id: str,
+    job: dict[str, Any],
+    reason: str,
+    conn=None,
+) -> bool:
+    conn = conn or get_redis()
+
+    payload = {
+        **job,
+        "dlq_reason": reason,
+        "failed_at": time.time(),
+    }
+
+    result = conn.eval(
+        _DLQ_AND_ACK_STREAM_JOB_SCRIPT,
+        2,
+        RedisKeys.PR_STREAM,
+        RedisKeys.PR_DLQ,
+        RedisKeys.PR_STREAM_GROUP,
+        message_id,
+        STREAM_CONSUMER,
+        json.dumps(payload),
+    )
+
+    return bool(result)

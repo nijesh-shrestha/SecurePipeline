@@ -17,57 +17,82 @@ from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
 from . import db
+from .auth import router as auth_router
 
-DATABASE_URL = os.getenv(
-    "DATABASE_URL",
-    "postgresql://devsecops:devsecops_local@localhost:5433/devsecops_db",
-)
 REDIS_URL = os.getenv("REDIS_URL", "redis://:redis_local@localhost:16379/0")
 
 _db: ConnectionPool | None = None
 _redis_client: redis.Redis | None = None
 _worker_thread: threading.Thread | None = None
+_worker_stop_event: threading.Event | None = None
+
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    global _db, _redis_client, _worker_thread
-    _db = ConnectionPool(
-        conninfo=DATABASE_URL,
-        min_size=1,
-        max_size=int(os.getenv("MAX_WORKER_THREADS", "4")),
-        open=True,  # establish connections at boot so readiness reflects real DB health
-        timeout=5,
+    global _db, _redis_client, _worker_thread, _worker_stop_event
+
+    _db = db.init_pool(
+        max_size=int(os.getenv("MAX_WORKER_THREADS", "4"))
     )
-    _redis_client = redis.Redis.from_url(REDIS_URL, decode_responses=True)
 
-    # Boot the DB schema (idempotent) so the service is self-bootstrapping.
+    _redis_client = redis.Redis.from_url(
+        REDIS_URL,
+        decode_responses=True,
+    )
+
     try:
-        db.ensure_schema()
-    except Exception:  # noqa: BLE001 — readiness will surface it
-        logger.exception("Agent worker crashed")
+        # Verify Redis before startup completes.
+        _redis_client.ping()
 
-    # Run the ADK worker in-process for the single-container compose setup.
-    if os.getenv("START_WORKER", "0") == "1":
-        from . import worker as worker_mod
+        from .migrations import run_migrations
+        run_migrations(_db)
 
-        def _run() -> None:
-            try:
-                worker_mod.run_forever()
-            except Exception:  # noqa: BLE001
-                logger.exception("Agent worker crashed")
+        if os.getenv("START_WORKER", "0") == "1":
+            from . import worker as worker_mod
 
-        _worker_thread = threading.Thread(target=_run, daemon=True, name="adk-worker")
-        _worker_thread.start()
+            _worker_stop_event = threading.Event()
 
-    yield
-    if _db is not None:
-        _db.close()
-    if _redis_client is not None:
-        _redis_client.close()
+            def _run() -> None:
+                try:
+                    worker_mod.run_forever(_worker_stop_event)
+                except Exception:
+                    logger.exception("Agent worker crashed")
+
+            _worker_thread = threading.Thread(
+                target=_run,
+                daemon=False,
+                name="adk-worker",
+            )
+            _worker_thread.start()
+
+        yield
+
+    finally:
+        # Signal the worker to stop after its current job.
+        if _worker_stop_event is not None:
+            _worker_stop_event.set()
+
+        # Wait until the worker has completely stopped.
+        if _worker_thread is not None:
+            _worker_thread.join()
+
+            logger.info("Agent worker stopped successfully")
+
+        # Close resources only after the worker has stopped.
+        if _redis_client is not None:
+            _redis_client.close()
+            _redis_client = None
+
+        db.close_pool()
+
+        _worker_thread = None
+        _worker_stop_event = None
+
 
 
 app = FastAPI(title="SecurePipeline Agent Service", version="0.1.0", lifespan=lifespan)
+app.include_router(auth_router)
 
 
 class HealthStatus(BaseModel):
@@ -98,6 +123,7 @@ async def readyz() -> HealthStatus:
     if _redis_client is not None:
         try:
             _redis_client.ping()
+            _app.state.redis = _redis_client
             checks["redis"] = "up"
         except Exception:
             checks["redis"] = "down"

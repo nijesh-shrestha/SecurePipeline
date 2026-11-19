@@ -30,14 +30,22 @@ from .github_client import (
     RepoRef,
     build_comment_messages,
 )
+from .migrations import run_migrations
 from .llm import GeminiClient
 from .orchestrator import OrchestratorAgent
 from .queue import (
     RedisKeys,
+    STREAM_CLAIM_IDLE_MS,
+    acknowledge_stream_job_if_owned,
     acquire_review_lock,
+    claim_stale_stream_job,
+    ensure_pr_consumer_group,
+    heartbeat_stream_job,
     pop_pr_job,
     publish_agent_event,
     push_dlq,
+    push_stream_job_to_dlq_and_ack,
+    read_stream_job,
     release_review_lock,
     renew_review_lock,
     set_agent_session,
@@ -420,62 +428,236 @@ def process_job(
                 pr_number,
             )
 
+def _start_stream_heartbeat(
+    message_id: str,
+) -> tuple[threading.Event, threading.Thread, threading.Event]:
+    """Keep a pending stream message alive while verifying ownership."""
+
+    stop_event = threading.Event()
+    ownership_lost = threading.Event()
+
+    interval = max(
+        1.0,
+        min(60.0, STREAM_CLAIM_IDLE_MS / 3000),
+    )
+
+    def heartbeat_loop() -> None:
+        while not stop_event.wait(interval):
+            try:
+                owned = heartbeat_stream_job(message_id)
+
+                if not owned:
+                    logger.error(
+                        "stream ownership lost for message %s",
+                        message_id,
+                    )
+                    ownership_lost.set()
+                    return
+
+            except Exception:
+                logger.exception(
+                    "stream heartbeat failed for message %s",
+                    message_id,
+                )
+                ownership_lost.set()
+                return
+
+    thread = threading.Thread(
+        target=heartbeat_loop,
+        name=f"stream-heartbeat-{message_id}",
+        daemon=True,
+    )
+
+    thread.start()
+
+    return stop_event, thread, ownership_lost
+
 
 def run_worker_once(
     github: GitHubClient,
     orchestrator: OrchestratorAgent,
     retries: int = MAX_RETRIES,
 ) -> bool:
-    """Dequeue and process a single job. Returns True if one was handled."""
-    job = pop_pr_job(timeout=POLL_TIMEOUT)
+    """Process one job from Redis Streams or the legacy queue."""
 
-    if job is None:
-        return False
+    ensure_pr_consumer_group()
 
-    while True:
-        current_attempt = int(job.get("_attempts", 0)) + 1
-        final_attempt = current_attempt >= retries
+    stream_message = claim_stale_stream_job()
 
-        try:
-            process_job(
-                job,
-                github,
-                orchestrator,
-                final_attempt=final_attempt,
-            )
-            return True
+    if stream_message is None:
+        stream_message = read_stream_job(timeout=POLL_TIMEOUT)
 
-        except ReviewAlreadyProcessing:
-            logger.info("job %s is already being processed", job["job_id"])
-            return True
+    message_id: str | None = None
 
-        except Exception:
-            job["_attempts"] = current_attempt
+    if stream_message is not None:
+        message_id, job = stream_message
 
-            if final_attempt:
-                push_dlq(job, f"exceeded {retries} attempts")
-                logger.exception(
-                    "job %s moved to DLQ after %s attempts",
-                    job["job_id"],
-                    current_attempt,
+        logger.info(
+            "received stream job=%s message=%s",
+            job["job_id"],
+            message_id,
+        )
+    else:
+        job = pop_pr_job(timeout=1)
+
+        if job is None:
+            return False
+
+        logger.info(
+            "received legacy queue job=%s",
+            job["job_id"],
+        )
+
+    heartbeat_stop = None
+    heartbeat_thread = None
+    ownership_lost = None
+
+    if message_id is not None:
+        (
+            heartbeat_stop,
+            heartbeat_thread,
+            ownership_lost,
+        ) = _start_stream_heartbeat(message_id)
+
+    try:
+        while True:
+
+            # Do not start or retry processing after losing ownership.
+            if ownership_lost is not None and ownership_lost.is_set():
+                logger.warning(
+                    "stopping processing because ownership was lost: %s",
+                    message_id,
                 )
+                return False
+
+            current_attempt = int(job.get("_attempts", 0)) + 1
+            final_attempt = current_attempt >= retries
+
+            try:
+                process_job(
+                    job,
+                    github,
+                    orchestrator,
+                    final_attempt=final_attempt,
+                )
+
+                # Processing may have completed after ownership was lost.
+                if ownership_lost is not None and ownership_lost.is_set():
+                    logger.warning(
+                        "job %s completed but ownership was lost; "
+                        "leaving message unacknowledged",
+                        job["job_id"],
+                    )
+                    return False
+
+                if message_id is not None:
+                    acknowledged = acknowledge_stream_job_if_owned(
+                        message_id
+                    )
+
+                    if not acknowledged:
+                        logger.warning(
+                            "could not acknowledge message %s: "
+                            "consumer no longer owns it",
+                            message_id,
+                        )
+                        return False
+
                 return True
 
-            logger.warning(
-                "job %s failed on attempt %s/%s; retrying",
-                job["job_id"],
-                current_attempt,
-                retries,
-            )
-            time.sleep(min(2 ** current_attempt, 30))
+            except ReviewAlreadyProcessing:
+                logger.info(
+                    "job %s is already being processed",
+                    job["job_id"],
+                )
+
+                if ownership_lost is not None and ownership_lost.is_set():
+                    return False
+
+                if message_id is not None:
+                    acknowledged = acknowledge_stream_job_if_owned(
+                        message_id
+                    )
+
+                    if not acknowledged:
+                        logger.warning(
+                            "could not acknowledge duplicate message %s",
+                            message_id,
+                        )
+                        return False
+
+                return True
+
+            except Exception:
+                if ownership_lost is not None and ownership_lost.is_set():
+                    logger.warning(
+                        "job %s failed after ownership was lost; "
+                        "leaving message pending",
+                        job["job_id"],
+                    )
+                    return False
+
+                job["_attempts"] = current_attempt
+
+                if final_attempt:
+                    reason = f"exceeded {retries} attempts"
+
+                    if message_id is not None:
+                        moved = push_stream_job_to_dlq_and_ack(
+                            message_id,
+                            job,
+                            reason,
+                        )
+
+                        if not moved:
+                            logger.warning(
+                                "could not move message %s to DLQ: "
+                                "consumer no longer owns it",
+                                message_id,
+                            )
+                            return False
+
+                    else:
+                        push_dlq(job, reason)
+
+                    logger.exception(
+                        "job %s moved to DLQ after %s attempts",
+                        job["job_id"],
+                        current_attempt,
+                    )
+
+                    return True
+
+                logger.warning(
+                    "job %s failed on attempt %s/%s; retrying",
+                    job["job_id"],
+                    current_attempt,
+                    retries,
+                )
+
+                time.sleep(min(2 ** current_attempt, 30))
+
+    finally:
+        if heartbeat_stop is not None:
+            heartbeat_stop.set()
+
+        if heartbeat_thread is not None:
+            heartbeat_thread.join(timeout=5)
 
 
-def run_forever() -> None:
-    """Run the worker loop indefinitely (used as the container entrypoint)."""
+
+def run_forever(stop_event: threading.Event | None = None) -> None:
+    """Run the worker until a stop signal is received."""
     logging.basicConfig(level=logging.INFO)
 
-    db.ensure_schema()
-    db.init_pool(max_size=int(os.getenv("MAX_WORKER_THREADS", "4")))
+    # Standalone worker processes initialize their own pool and migrations.
+    # In embedded mode, FastAPI has already initialized both.
+    pool = db.init_pool(
+        max_size=int(os.getenv("MAX_WORKER_THREADS", "4"))
+    )
+
+    if stop_event is None:
+        run_migrations(pool)
 
     gemini = GeminiClient()
     if os.getenv("E2E_MODE", "false").lower() == "true":
@@ -483,10 +665,14 @@ def run_forever() -> None:
         logger.info("E2E mode enabled: using mock GitHub client")
     else:
         github = GitHubClient()
+
     orchestrator = OrchestratorAgent(gemini)
 
-    logger.info("worker starting; polling pr:queue")
-    while True:
+    logger.info(
+        "worker starting; consuming Redis Streams and legacy queue"
+    )
+
+    while stop_event is None or not stop_event.is_set():
         try:
             run_worker_once(github, orchestrator)
         except KeyboardInterrupt:
@@ -495,6 +681,8 @@ def run_forever() -> None:
         except Exception:
             logger.exception("unhandled worker error; continuing")
             time.sleep(1)
+
+    logger.info("worker shutdown complete")
 
 
 if __name__ == "__main__":
