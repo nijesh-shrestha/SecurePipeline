@@ -1,3 +1,4 @@
+
 name: CI
 
 on:
@@ -16,6 +17,7 @@ jobs:
   lint-and-typecheck:
     name: Lint + Typecheck
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
 
@@ -35,8 +37,10 @@ jobs:
 
       - name: ESLint (TS packages)
         run: pnpm -r --if-present run lint
+
       - name: Typecheck (TS packages)
         run: pnpm -r --if-present run typecheck
+
       - name: Format check (prettier)
         run: pnpm -r --if-present run format:check
 
@@ -45,16 +49,20 @@ jobs:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: apps/agent-service/requirements*.txt
+
       - name: Install Python deps
         run: pip install -r apps/agent-service/requirements-dev.txt
+
       - name: Lint Python (ruff)
         run: ruff check apps/agent-service
+
       - name: Type check Python (mypy)
         run: mypy apps/agent-service --ignore-missing-imports
 
   test:
     name: Unit tests
     runs-on: ubuntu-latest
+
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -67,6 +75,7 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U devsecops -d devsecops_test"
           --health-interval 5s --health-timeout 3s --health-retries 10
+
       redis:
         image: redis:7-alpine
         ports:
@@ -74,9 +83,11 @@ jobs:
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s --health-timeout 3s --health-retries 10
+
     env:
       TEST_DATABASE_URL: postgresql://devsecops:test@localhost:5432/devsecops_test
       TEST_REDIS_URL: redis://localhost:6379/15
+
     steps:
       - uses: actions/checkout@v4
 
@@ -105,8 +116,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+
       - name: Install Python deps
         run: pip install -r apps/agent-service/requirements-dev.txt
+
       - name: Pytest (agent-service)
         working-directory: apps/agent-service
         run: pytest -q
@@ -114,65 +127,119 @@ jobs:
   helm-lint:
     name: Helm lint
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
+
       - uses: azure/setup-helm@v4
         with:
           version: v3.14.4
-      - name: helm lint
+
+      - name: Helm lint
         run: helm lint charts/securepipeline/
 
   build-and-push:
-    name: Build + Push images
+    name: Build + Scan + Push images
+    needs:
+      - lint-and-typecheck
+      - test
+      - helm-lint
+
     runs-on: ubuntu-latest
+
     permissions:
       contents: read
       packages: write
+
     steps:
       - uses: actions/checkout@v4
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
+
+      - name: Compute image tag
+        id: meta
+        run: echo "tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      # Build all images locally before scanning.
+
+      - name: Build gateway
+        uses: docker/build-push-action@v6
+        with:
+          context: apps/gateway
+          load: true
+          tags: ${{ env.IMAGE_NAMESPACE }}/gateway:${{ steps.meta.outputs.tag }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build agent-service
+        uses: docker/build-push-action@v6
+        with:
+          context: apps/agent-service
+          load: true
+          tags: ${{ env.IMAGE_NAMESPACE }}/agent-service:${{ steps.meta.outputs.tag }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build web
+        uses: docker/build-push-action@v6
+        with:
+          context: apps/web
+          load: true
+          tags: ${{ env.IMAGE_NAMESPACE }}/web:${{ steps.meta.outputs.tag }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Scan the exact locally built images.
+
+      - name: Scan gateway
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ env.IMAGE_NAMESPACE }}/gateway:${{ steps.meta.outputs.tag }}
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+
+      - name: Scan agent-service
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ env.IMAGE_NAMESPACE }}/agent-service:${{ steps.meta.outputs.tag }}
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+
+      - name: Scan web
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ env.IMAGE_NAMESPACE }}/web:${{ steps.meta.outputs.tag }}
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+
+      # Only push after all image scans have passed.
+
       - name: Log in to GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Compute image tag
-        id: meta
-        run: echo "tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - name: Push gateway
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          docker push "${IMAGE_NAMESPACE}/gateway:${{ steps.meta.outputs.tag }}"
 
-      - name: Build and push gateway
-        uses: docker/build-push-action@v6
-        with:
-          context: apps/gateway
-          push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-          tags: |
-            ${{ env.IMAGE_NAMESPACE }}/gateway:${{ steps.meta.outputs.tag }}
-            ${{ env.IMAGE_NAMESPACE }}/gateway:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      - name: Push agent-service
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          docker push "${IMAGE_NAMESPACE}/agent-service:${{ steps.meta.outputs.tag }}"
 
-      - name: Build and push agent-service
-        uses: docker/build-push-action@v6
-        with:
-          context: apps/agent-service
-          push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-          tags: |
-            ${{ env.IMAGE_NAMESPACE }}/agent-service:${{ steps.meta.outputs.tag }}
-            ${{ env.IMAGE_NAMESPACE }}/agent-service:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      - name: Build and push web
-        uses: docker/build-push-action@v6
-        with:
-          context: apps/web
-          push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-          tags: |
-            ${{ env.IMAGE_NAMESPACE }}/web:${{ steps.meta.outputs.tag }}
-            ${{ env.IMAGE_NAMESPACE }}/web:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      - name: Push web
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          docker push "${IMAGE_NAMESPACE}/web:${{ steps.meta.outputs.tag }}"

@@ -1,12 +1,11 @@
+
 name: CD
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "apps/**"
-      - "charts/**"
-      - "docker-compose.yml"
+  workflow_run:
+    workflows: ["CI"]
+    types:
+      - completed
 
 env:
   IMAGE_NAMESPACE: ghcr.io/${{ github.repository_owner }}
@@ -16,27 +15,36 @@ env:
 jobs:
   deploy:
     name: Deploy to Kubernetes
+
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main'
+
     runs-on: ubuntu-latest
-    # Kubernetes access — pick ONE strategy:
-    #
-    # 1) OIDC (recommended): configure a workload identity and use the
-    #    cluster provider action below with `id-token: write`. E.g.:
-    #      - uses: azure/k8s-set-context@v4          # AKS
-    #      - uses: google-github-actions/auth@v2
-    #        + google-github-actions/get-gke-credentials@v2   # GKE
-    #      - uses: aws-actions/configure-aws-credentials@v4
-    #        + aws-actions/amazon-eks-kubectl-role@v1          # EKS
-    #
-    # 2) Static kubeconfig secret (simplest): store the full kubeconfig
-    #    body in the KUBECONFIG_DEVREPO secret below.
+
     permissions:
       contents: read
       id-token: write
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout the commit that passed CI
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Compute image tag
+        id: image
+        env:
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          echo "tag=sha-${HEAD_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      # Kubernetes authentication using Azure OIDC.
+      # If OIDC fails, use the configured kubeconfig fallback.
 
       - name: Azure Kubernetes set context (OIDC)
+        id: azure_context
         uses: azure/k8s-set-context@v4
         with:
           method: oidc
@@ -45,33 +53,50 @@ jobs:
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
           cluster-name: ${{ secrets.AZURE_CLUSTER_NAME }}
           resource-group: ${{ secrets.AZURE_RESOURCE_GROUP }}
-        continue-on-error: true # swap for your provider action if not on Azure
+        continue-on-error: true
 
       - name: Fallback kubeconfig from secret
-        if: failure()
+        if: steps.azure_context.outcome != 'success'
+        env:
+          KUBECONFIG_B64: ${{ secrets.KUBECONFIG_DEVREPO }}
         run: |
-          echo "${{ secrets.KUBECONFIG_DEVREPO }}" | base64 -d > "$RUNNER_TEMP/kubeconfig"
+          if [ -z "$KUBECONFIG_B64" ]; then
+            echo "::error::Azure OIDC failed and KUBECONFIG_DEVREPO is not configured."
+            exit 1
+          fi
+
+          printf '%s' "$KUBECONFIG_B64" | base64 -d > "$RUNNER_TEMP/kubeconfig"
+          chmod 600 "$RUNNER_TEMP/kubeconfig"
+
           echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
 
-      - uses: azure/setup-helm@v4
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
         with:
           version: v3.14.4
 
-      - name: helm upgrade --install
+      - name: Deploy with Helm
+        env:
+          IMAGE_TAG: ${{ steps.image.outputs.tag }}
         run: |
           helm upgrade --install "$RELEASE_NAME" ./charts/securepipeline \
             --namespace "$NAMESPACE" \
             --create-namespace \
             --values ./charts/securepipeline/values-prod.yaml \
-            --set global.imageOwner=${{ github.repository_owner }} \
+            --set-string global.imageOwner="${{ github.repository_owner }}" \
+            --set-string gateway.image.tag="$IMAGE_TAG" \
+            --set-string agentService.image.tag="$IMAGE_TAG" \
+            --set-string web.image.tag="$IMAGE_TAG" \
             --set global.imagePullSecrets[0]=ghcr-pull \
             --set secrets.createSecret=false \
             --set secrets.existingSecret=securepipeline-secrets \
-            --wait --timeout 10m0s
+            --wait \
+            --timeout 10m0s
 
       - name: Verify rollout
         run: |
           kubectl -n "$NAMESPACE" rollout status deployment/securepipeline-gateway --timeout=5m
           kubectl -n "$NAMESPACE" rollout status deployment/securepipeline-agent --timeout=5m
           kubectl -n "$NAMESPACE" rollout status deployment/securepipeline-web --timeout=5m
+
           kubectl -n "$NAMESPACE" get pods
