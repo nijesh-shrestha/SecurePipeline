@@ -1,4 +1,5 @@
 """Unit tests for the GitHub client comment builders and repo parsing."""
+
 from __future__ import annotations
 
 import sys

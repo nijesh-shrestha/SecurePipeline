@@ -2,6 +2,7 @@
 
 These mock the Gemini client so no external credentials are required.
 """
+
 from __future__ import annotations
 
 import sys
@@ -16,7 +17,7 @@ from app.agents.test_generator import _extract_tests
 
 
 def test_security_output_parse_handles_fenced_json():
-    raw = '''```json
+    raw = """```json
     {
         "vulnerabilities": [
             {
@@ -29,7 +30,7 @@ def test_security_output_parse_handles_fenced_json():
             }
         ]
     }
-    ```'''
+    ```"""
 
     out = parse_sec(raw)
 
@@ -43,7 +44,7 @@ def test_security_output_parse_empty():
 
 
 def test_perf_output_parse():
-    raw = '''{
+    raw = """{
         "issues": [
             {
                 "severity": "MEDIUM",
@@ -54,7 +55,7 @@ def test_perf_output_parse():
                 "recommendation": "y"
             }
         ]
-    }'''
+    }"""
 
     out = parse_perf(raw)
 
@@ -76,9 +77,18 @@ def test_orchestrator_runs_all_agents(monkeypatch):
     orch = OrchestratorAgent(gemini)
     # Stub RAG + sub-agent outputs with light doubles.
     orch.search_security_rules = MagicMock(return_value=[])
-    orch.security.run = MagicMock(return_value=[{"severity": "LOW", "category": "x",
-                                                 "file_path": "a", "line_number": 1,
-                                                 "description": "d", "recommendation": "r"}])
+    orch.security.run = MagicMock(
+        return_value=[
+            {
+                "severity": "LOW",
+                "category": "x",
+                "file_path": "a",
+                "line_number": 1,
+                "description": "d",
+                "recommendation": "r",
+            }
+        ]
+    )
     orch.performance.run = MagicMock(return_value=[])
     orch.tests.run = MagicMock(return_value="def test(): pass")
 

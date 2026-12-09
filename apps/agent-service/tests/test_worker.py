@@ -6,9 +6,11 @@ from unittest.mock import MagicMock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import worker
-import pytest
 import threading
+
+import pytest
+
+from app import worker
 
 
 @pytest.fixture(autouse=True)
@@ -61,15 +63,11 @@ def test_run_worker_once_retries_then_succeeds(monkeypatch):
     assert result is True
     assert process_mock.call_count == 2
 
-    attempts = [
-        call.kwargs["final_attempt"]
-        for call in process_mock.call_args_list
-    ]
+    attempts = [call.kwargs["final_attempt"] for call in process_mock.call_args_list]
 
     assert attempts == [False, True]
     dlq_mock.assert_not_called()
     sleep_mock.assert_called_once_with(2)
-
 
 
 def test_run_worker_once_moves_job_to_dlq_after_final_failure(monkeypatch):
@@ -103,10 +101,7 @@ def test_run_worker_once_moves_job_to_dlq_after_final_failure(monkeypatch):
     assert result is True
     assert process_mock.call_count == 2
 
-    attempts = [
-        call.kwargs["final_attempt"]
-        for call in process_mock.call_args_list
-    ]
+    attempts = [call.kwargs["final_attempt"] for call in process_mock.call_args_list]
 
     assert attempts == [False, True]
 
@@ -126,9 +121,7 @@ def test_run_worker_once_skips_job_already_being_processed(monkeypatch):
         "_attempts": 0,
     }
 
-    process_mock = MagicMock(
-        side_effect=worker.ReviewAlreadyProcessing()
-    )
+    process_mock = MagicMock(side_effect=worker.ReviewAlreadyProcessing())
     dlq_mock = MagicMock()
     sleep_mock = MagicMock()
 
@@ -205,10 +198,7 @@ def test_process_job_skips_when_lock_is_already_owned(monkeypatch):
     acquire_mock.assert_called_once()
     create_report_mock.assert_called_once_with(1, 42, "abc123")
 
-    assert any(
-        call.args[1] == "REVIEW_DEFERRED"
-        for call in emit_mock.call_args_list
-    )
+    assert any(call.args[1] == "REVIEW_DEFERRED" for call in emit_mock.call_args_list)
 
     github.get_pull_request_diff.assert_not_called()
     orchestrator.security.run.assert_not_called()
@@ -304,10 +294,7 @@ def test_process_job_completes_successfully(monkeypatch):
     release_lock_mock.assert_called_once()
 
     # Verify completion event was emitted.
-    assert any(
-        call.args[1] == "COMPLETED"
-        for call in emit_mock.call_args_list
-    )
+    assert any(call.args[1] == "COMPLETED" for call in emit_mock.call_args_list)
 
 
 def test_process_job_marks_report_failed_on_final_attempt(monkeypatch):
@@ -369,9 +356,7 @@ def test_process_job_marks_report_failed_on_final_attempt(monkeypatch):
     orchestrator = MagicMock()
     orchestrator.gemini.embed.return_value = [0.1, 0.2]
     orchestrator.search_security_rules.return_value = ["rule-1"]
-    orchestrator.security.run.side_effect = RuntimeError(
-        "Security agent failed"
-    )
+    orchestrator.security.run.side_effect = RuntimeError("Security agent failed")
 
     try:
         worker.process_job(
@@ -392,10 +377,7 @@ def test_process_job_marks_report_failed_on_final_attempt(monkeypatch):
     assert github.update_commit_status.call_args.args[3] == "failure"
 
     # Failure event must be emitted.
-    assert any(
-        call.args[1] == "FAILED"
-        for call in emit_mock.call_args_list
-    )
+    assert any(call.args[1] == "FAILED" for call in emit_mock.call_args_list)
 
     # Lock must always be released.
     release_lock_mock.assert_called_once()
@@ -482,9 +464,7 @@ def test_process_job_keeps_report_in_progress_on_intermediate_failure(
 
     # RETRYING event must be emitted.
     retry_events = [
-        call
-        for call in emit_mock.call_args_list
-        if call.args[1] == "RETRYING"
+        call for call in emit_mock.call_args_list if call.args[1] == "RETRYING"
     ]
     assert len(retry_events) == 1
     assert retry_events[0].args[2]["attempt"] == 2
@@ -607,14 +587,10 @@ def test_process_job_skips_already_completed_report(monkeypatch):
     orchestrator.security.run.assert_not_called()
 
     # Duplicate event should be emitted.
-    assert any(
-        call.args[1] == "DUPLICATE_SKIPPED"
-        for call in emit_mock.call_args_list
-    )
+    assert any(call.args[1] == "DUPLICATE_SKIPPED" for call in emit_mock.call_args_list)
 
     # Lock must still be released.
     release_lock_mock.assert_called_once()
-
 
 
 def test_process_job_stops_when_heartbeat_loses_lock(monkeypatch):
@@ -679,7 +655,6 @@ def test_process_job_stops_when_heartbeat_loses_lock(monkeypatch):
         def is_set(self):
             return self._is_set
 
-
     class ImmediateThread:
         def __init__(self, target, **kwargs):
             self.target = target
@@ -689,7 +664,6 @@ def test_process_job_stops_when_heartbeat_loses_lock(monkeypatch):
 
         def join(self, timeout=None):
             pass
-
 
     monkeypatch.setattr(worker.threading, "Event", ImmediateEvent)
     monkeypatch.setattr(worker.threading, "Thread", ImmediateThread)
@@ -712,8 +686,7 @@ def test_process_job_stops_when_heartbeat_loses_lock(monkeypatch):
 
     # Analysis results must not be persisted.
     assert not any(
-        "vulnerabilities" in call.kwargs
-        for call in update_report_mock.call_args_list
+        "vulnerabilities" in call.kwargs for call in update_report_mock.call_args_list
     )
 
     # GitHub status must not be updated.
@@ -721,7 +694,6 @@ def test_process_job_stops_when_heartbeat_loses_lock(monkeypatch):
 
     # Lock release must still be attempted.
     release_lock_mock.assert_called_once()
-
 
 
 def test_stream_job_is_acknowledged_after_success(monkeypatch):
@@ -804,11 +776,14 @@ def test_stream_job_is_not_acknowledged_before_retry_succeeds(monkeypatch):
 
     monkeypatch.setattr(worker.time, "sleep", MagicMock())
 
-    assert worker.run_worker_once(
-        MagicMock(),
-        MagicMock(),
-        retries=2,
-    ) is True
+    assert (
+        worker.run_worker_once(
+            MagicMock(),
+            MagicMock(),
+            retries=2,
+        )
+        is True
+    )
 
     assert process_mock.call_count == 2
 
@@ -818,9 +793,7 @@ def test_stream_job_is_not_acknowledged_before_retry_succeeds(monkeypatch):
 def test_stream_job_is_not_acknowledged_if_dlq_write_fails(monkeypatch):
     job = {"job_id": "stream-3", "pr_number": 44, "_attempts": 0}
 
-    dlq_mock = MagicMock(
-        side_effect=RuntimeError("DLQ unavailable")
-    )
+    dlq_mock = MagicMock(side_effect=RuntimeError("DLQ unavailable"))
 
     ack_mock = MagicMock()
 
@@ -833,9 +806,7 @@ def test_stream_job_is_not_acknowledged_if_dlq_write_fails(monkeypatch):
     monkeypatch.setattr(
         worker,
         "process_job",
-        MagicMock(
-            side_effect=RuntimeError("permanent failure")
-        ),
+        MagicMock(side_effect=RuntimeError("permanent failure")),
     )
 
     monkeypatch.setattr(
@@ -887,7 +858,8 @@ def test_stream_heartbeat_is_stopped_after_processing(monkeypatch):
         MagicMock(return_value=True),
     )
     monkeypatch.setattr(
-        worker, "_start_stream_heartbeat",
+        worker,
+        "_start_stream_heartbeat",
         lambda message_id: (
             stop_mock,
             thread_mock,
