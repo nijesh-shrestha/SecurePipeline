@@ -27,7 +27,7 @@ jobs:
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_ORGANIZATION: ${{ vars.SONAR_ORGANIZATION }}
-          SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
+          SONAR_PROJECT_KEY: ${{ secrets.SONAR_PROJECT_KEY }}
         run: |
           test -n "$SONAR_TOKEN" || {
             echo "::error::SONAR_TOKEN secret is missing"
@@ -44,6 +44,15 @@ jobs:
             exit 1
           }
 
+      - name: Display SonarQube configuration
+        env:
+          SONAR_ORGANIZATION: ${{ vars.SONAR_ORGANIZATION }}
+          SONAR_PROJECT_KEY: ${{ secrets.SONAR_PROJECT_KEY }}
+        run: |
+          echo "SonarQube organization: $SONAR_ORGANIZATION"
+          echo "SonarQube project: $SONAR_PROJECT_KEY"
+          echo "Configuration validation passed."
+
       - name: SonarQube Cloud Scan
         uses: SonarSource/sonarqube-scan-action@v8.3.0
         env:
@@ -51,7 +60,7 @@ jobs:
         with:
           args: >
             -Dsonar.organization=${{ vars.SONAR_ORGANIZATION }}
-            -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY }}
+            -Dsonar.projectKey=${{ secrets.SONAR_PROJECT_KEY }}
             -Dsonar.sources=apps/gateway/src,apps/web,apps/agent-service/app
             -Dsonar.exclusions=**/node_modules/**,**/.next/**,**/dist/**,**/build/**,**/.venv/**,**/venv/**,**/__pycache__/**,**/coverage/**,**/*.min.js,**/*.map,**/*.test.ts,**/*.spec.ts,**/test_*.py,**/*_test.py,**/tests/**
             -Dsonar.python.version=3.11
