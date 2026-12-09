@@ -4,17 +4,18 @@ Key patterns are the contract shared with the gateway (see
 `apps/gateway/src/queue.ts`) and are documented in
 `Database_Schema_and_Data_Model.md` §3.
 """
+
 from __future__ import annotations
 
 import json
 import os
+import socket
+import time
+import uuid
 from collections.abc import Callable
 from typing import Any
 
 import redis
-import socket
-import time
-import uuid
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://:redis_local@localhost:16379/0")
 
@@ -38,13 +39,12 @@ class RedisKeys:
         return f"cache:diff:{commit_sha}"
 
 
-STREAM_CONSUMER = (
-    f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
-)
+STREAM_CONSUMER = f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
 
 # Pending jobs become eligible for recovery after this idle period.
 STREAM_CLAIM_IDLE_MS = 10 * 60 * 1000
 STREAM_CLAIM_CURSOR = "0-0"
+
 
 def get_redis() -> redis.Redis:
     return redis.Redis.from_url(REDIS_URL, decode_responses=True)
@@ -101,6 +101,7 @@ def release_review_lock(
         )
     )
 
+
 def renew_review_lock(
     repo_id: int,
     pr_number: int,
@@ -131,6 +132,7 @@ def renew_review_lock(
         )
     )
 
+
 # --- queue ------------------------------------------------------------------
 
 
@@ -140,7 +142,9 @@ def enqueue_pr_job(job: dict[str, Any], conn: redis.Redis | None = None) -> None
     conn.lpush(RedisKeys.PR_QUEUE, json.dumps(job, sort_keys=True))
 
 
-def pop_pr_job(conn: redis.Redis | None = None, timeout: int = 5) -> dict[str, Any] | None:
+def pop_pr_job(
+    conn: redis.Redis | None = None, timeout: int = 5
+) -> dict[str, Any] | None:
     """Blocking FIFO dequeue; pairs with LPUSH."""
     conn = conn or get_redis()
     item = conn.brpop(RedisKeys.PR_QUEUE, timeout=timeout)
@@ -153,11 +157,16 @@ def pop_pr_job(conn: redis.Redis | None = None, timeout: int = 5) -> dict[str, A
 def push_dlq(job: dict[str, Any], reason: str, conn: redis.Redis | None = None) -> None:
     """Move a persistently-failing job to the dead letter queue."""
     conn = conn or get_redis()
-    payload = {**job, "dlq_reason": reason, "failed_at": __import__("datetime").datetime.utcnow().isoformat()}
+    payload = {
+        **job,
+        "dlq_reason": reason,
+        "failed_at": __import__("datetime").datetime.utcnow().isoformat(),
+    }
     conn.lpush(RedisKeys.PR_DLQ, json.dumps(payload, sort_keys=True))
 
 
 # --- session state ----------------------------------------------------------
+
 
 def set_agent_session(
     pr_id: int,
@@ -173,6 +182,7 @@ def set_agent_session(
 
 
 # --- pub/sub ----------------------------------------------------------------
+
 
 def publish_agent_event(event: dict[str, Any], conn: redis.Redis | None = None) -> int:
     """Broadcast a pipeline lifecycle event to the gateway socket relay."""
@@ -201,6 +211,7 @@ def subscribe_agent_events(
     pubsub.subscribe(**{RedisKeys.EVENTS_CHANNEL: wrapped})
     thread = pubsub.run_in_thread(sleep_time=0.01, daemon=True)
     return pubsub, thread
+
 
 def ensure_pr_consumer_group(
     conn: redis.Redis | None = None,
@@ -345,7 +356,9 @@ end
 return redis.call('XACK', KEYS[1], ARGV[1], ARGV[2])
 """
 
+
 _DLQ_AND_ACK_STREAM_JOB_SCRIPT = """
+-- Verify that the message is pending for the expected consumer.
 local pending = redis.call(
     'XPENDING',
     KEYS[1],
@@ -359,6 +372,17 @@ if #pending == 0 or pending[1][2] ~= ARGV[3] then
     return 0
 end
 
+-- Validate the DLQ key before performing any writes.
+local dlq_type = redis.call('TYPE', KEYS[2]).ok
+
+if dlq_type ~= 'none' and dlq_type ~= 'list' then
+    return 0
+end
+
+-- Insert into DLQ first.
+redis.call('LPUSH', KEYS[2], ARGV[4])
+
+-- Acknowledge only after successful insertion.
 local acknowledged = redis.call(
     'XACK',
     KEYS[1],
@@ -367,10 +391,10 @@ local acknowledged = redis.call(
 )
 
 if acknowledged ~= 1 then
+    -- This should not normally happen after the pending check.
+    -- Do not report success if acknowledgement fails.
     return 0
 end
-
-redis.call('LPUSH', KEYS[2], ARGV[4])
 
 return 1
 """
@@ -389,6 +413,7 @@ def heartbeat_stream_job(message_id: str, conn=None) -> bool:
     )
 
     return bool(result)
+
 
 def migrate_legacy_queue(
     conn: redis.Redis | None = None,

@@ -2,10 +2,10 @@
 
 import os
 import sys
+import uuid
 from pathlib import Path
 
 import redis
-import uuid
 
 from app.queue import (
     RedisKeys,
@@ -17,16 +17,14 @@ from app.queue import (
     read_stream_job,
 )
 
-from app.queue import enqueue_pr_job, pop_pr_job
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 
-
 REDIS_URL = os.getenv(
-    "REDIS_URL",
-    "redis://127.0.0.1:16380/0",
+    "TEST_REDIS_URL",
+    "redis://:redis_local@127.0.0.1:16379/0",
 )
+
 
 def test_redis_queue_fifo():
     client = redis.Redis.from_url(
@@ -48,17 +46,13 @@ def test_redis_queue_fifo():
         for job in jobs:
             enqueue_pr_job(job, conn=client)
 
-        results = [
-            pop_pr_job(conn=client, timeout=2)
-            for _ in range(3)
-        ]
+        results = [pop_pr_job(conn=client, timeout=2) for _ in range(3)]
 
         assert results == jobs
 
     finally:
         client.delete("pr:queue")
         client.close()
-
 
 
 def test_dlq_failure_does_not_acknowledge_stream_job(monkeypatch):

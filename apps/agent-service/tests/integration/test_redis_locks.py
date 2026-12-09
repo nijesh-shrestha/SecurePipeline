@@ -1,10 +1,11 @@
 """Integration tests for distributed Redis review locks."""
 
+import os
 import sys
 import time
 import uuid
-from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from threading import Barrier
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -17,9 +18,10 @@ from app.queue import (
     renew_review_lock,
 )
 
-
-REDIS_URL = "redis://:redis_local@127.0.0.1:16379/0"
-
+REDIS_URL = os.getenv(
+    "TEST_REDIS_URL",
+    "redis://:redis_local@127.0.0.1:16379/0",
+)
 
 def test_two_workers_cannot_acquire_same_lock():
     worker_a = redis.Redis.from_url(
@@ -118,14 +120,17 @@ def test_worker_cannot_release_another_workers_lock():
 
     try:
         # Worker A acquires the lock.
-        assert acquire_review_lock(
-            repo_id,
-            pr_number,
-            commit_sha,
-            token_a,
-            conn=client_a,
-            ttl=30,
-        ) is True
+        assert (
+            acquire_review_lock(
+                repo_id,
+                pr_number,
+                commit_sha,
+                token_a,
+                conn=client_a,
+                ttl=30,
+            )
+            is True
+        )
 
         # Worker B attempts to release Worker A's lock.
         released = release_review_lock(
@@ -142,13 +147,16 @@ def test_worker_cannot_release_another_workers_lock():
         assert client_a.get(key) == token_a
 
         # Worker A can still release its own lock.
-        assert release_review_lock(
-            repo_id,
-            pr_number,
-            commit_sha,
-            token_a,
-            conn=client_a,
-        ) is True
+        assert (
+            release_review_lock(
+                repo_id,
+                pr_number,
+                commit_sha,
+                token_a,
+                conn=client_a,
+            )
+            is True
+        )
 
     finally:
         client_a.delete(key)
@@ -171,14 +179,17 @@ def test_worker_can_renew_its_own_lock():
 
     try:
         # Acquire a lock with a short TTL.
-        assert acquire_review_lock(
-            repo_id,
-            pr_number,
-            commit_sha,
-            token,
-            conn=client,
-            ttl=5,
-        ) is True
+        assert (
+            acquire_review_lock(
+                repo_id,
+                pr_number,
+                commit_sha,
+                token,
+                conn=client,
+                ttl=5,
+            )
+            is True
+        )
 
         # Wait briefly so the original TTL decreases.
         time.sleep(2)
@@ -201,14 +212,17 @@ def test_worker_can_renew_its_own_lock():
         assert 0 < remaining_ttl <= 10
 
         # Another worker must still be unable to acquire it.
-        assert acquire_review_lock(
-            repo_id,
-            pr_number,
-            commit_sha,
-            "another-worker",
-            conn=client,
-            ttl=10,
-        ) is False
+        assert (
+            acquire_review_lock(
+                repo_id,
+                pr_number,
+                commit_sha,
+                "another-worker",
+                conn=client,
+                ttl=10,
+            )
+            is False
+        )
 
     finally:
         client.delete(key)
@@ -234,14 +248,17 @@ def test_expired_lock_can_be_acquired_by_another_worker():
 
     try:
         # Worker A acquires a lock for 2 seconds.
-        assert acquire_review_lock(
-            repo_id,
-            pr_number,
-            commit_sha,
-            "worker-a",
-            conn=client_a,
-            ttl=2,
-        ) is True
+        assert (
+            acquire_review_lock(
+                repo_id,
+                pr_number,
+                commit_sha,
+                "worker-a",
+                conn=client_a,
+                ttl=2,
+            )
+            is True
+        )
 
         # Verify that the lock exists.
         assert client_a.get(key) == "worker-a"
@@ -253,14 +270,17 @@ def test_expired_lock_can_be_acquired_by_another_worker():
         assert client_a.get(key) is None
 
         # Worker B should now acquire the lock.
-        assert acquire_review_lock(
-            repo_id,
-            pr_number,
-            commit_sha,
-            "worker-b",
-            conn=client_b,
-            ttl=10,
-        ) is True
+        assert (
+            acquire_review_lock(
+                repo_id,
+                pr_number,
+                commit_sha,
+                "worker-b",
+                conn=client_b,
+                ttl=10,
+            )
+            is True
+        )
 
     finally:
         client_a.delete(key)
