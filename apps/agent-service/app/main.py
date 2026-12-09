@@ -4,17 +4,20 @@ Exposes liveness/readiness plus the rules & RAG HTTP endpoints consumed by the
 dashboard, and (optionally) runs the ADK PR-review worker as a background
 thread when ``START_WORKER=1`` (local compose single-container mode).
 """
+
 from __future__ import annotations
 
 import os
 import threading
 from contextlib import asynccontextmanager
 
+import psycopg
 import redis
 import uvicorn
 from fastapi import FastAPI, HTTPException, logger
-from psycopg_pool import ConnectionPool
+from psycopg_pool import ConnectionPool, PoolTimeout
 from pydantic import BaseModel, Field
+from redis.exceptions import RedisError
 
 from . import db
 from .auth import router as auth_router
@@ -27,14 +30,11 @@ _worker_thread: threading.Thread | None = None
 _worker_stop_event: threading.Event | None = None
 
 
-
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     global _db, _redis_client, _worker_thread, _worker_stop_event
 
-    _db = db.init_pool(
-        max_size=int(os.getenv("MAX_WORKER_THREADS", "4"))
-    )
+    _db = db.init_pool(max_size=int(os.getenv("MAX_WORKER_THREADS", "4")))
 
     _redis_client = redis.Redis.from_url(
         REDIS_URL,
@@ -47,6 +47,7 @@ async def lifespan(_app: FastAPI):
         _app.state.redis = _redis_client
 
         from .migrations import run_migrations
+
         run_migrations(_db)
 
         if os.getenv("START_WORKER", "0") == "1":
@@ -57,7 +58,7 @@ async def lifespan(_app: FastAPI):
             def _run() -> None:
                 try:
                     worker_mod.run_forever(_worker_stop_event)
-                except Exception:
+                except Exception:  # noqa: BLE001
                     logger.exception("Agent worker crashed")
 
             _worker_thread = threading.Thread(
@@ -91,7 +92,6 @@ async def lifespan(_app: FastAPI):
         _worker_stop_event = None
 
 
-
 app = FastAPI(title="SecurePipeline Agent Service", version="0.1.0", lifespan=lifespan)
 app.include_router(auth_router)
 
@@ -117,7 +117,7 @@ async def readyz() -> HealthStatus:
             with _db.connection() as conn:
                 conn.execute("SELECT 1")
             checks["postgres"] = "up"
-        except Exception:
+        except (psycopg.Error, PoolTimeout):
             checks["postgres"] = "down"
             ok = False
 
@@ -125,7 +125,7 @@ async def readyz() -> HealthStatus:
         try:
             _redis_client.ping()
             checks["redis"] = "up"
-        except Exception:
+        except RedisError:
             checks["redis"] = "down"
             ok = False
 
@@ -165,8 +165,12 @@ async def list_rules(limit: int = 100, offset: int = 0) -> list[RuleOut]:
         ).fetchall()
     return [
         RuleOut(
-            id=r[0], rule_title=r[1], category=r[2], content=r[3],
-            has_embedding=r[4], created_at=r[5],
+            id=r[0],
+            rule_title=r[1],
+            category=r[2],
+            content=r[3],
+            has_embedding=r[4],
+            created_at=r[5],
         )
         for r in rows
     ]
@@ -188,7 +192,10 @@ async def create_rule(rule: RuleCreate) -> RuleOut:
             (rule.rule_title, rule.category, rule.content, vector_literal),
         ).fetchone()
     return RuleOut(
-        id=row[0], rule_title=row[1], category=row[2], content=row[3],
+        id=row[0],
+        rule_title=row[1],
+        category=row[2],
+        content=row[3],
         has_embedding=True,
     )
 
@@ -331,7 +338,7 @@ async def queue_metrics() -> dict:
         queue_depth = _redis_client.llen("pr:queue")
         dlq_depth = _redis_client.llen("pr:dlq")
         sessions = _redis_client.keys("agent:session:*")
-    except Exception as exc:  # noqa: BLE001 — surface as a controlled 503
+    except Exception as exc:
         raise HTTPException(503, f"redis error: {exc}") from exc
     return {
         "pr_queue_depth": queue_depth,
