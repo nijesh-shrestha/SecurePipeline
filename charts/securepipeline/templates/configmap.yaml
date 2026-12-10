@@ -6,7 +6,7 @@ metadata:
   labels:
     {{- include "securepipeline.labels" . | nindent 4 }}
 data:
-  SOCKET_CORS_ORIGIN: "http://{{ .Values.web.ingress.host }}"
-  NEXT_PUBLIC_SOCKET_URL: "http://{{ .Values.gateway.ingress.host }}"
+  SOCKET_CORS_ORIGIN: "{{ .Values.global.urlScheme }}://{{ .Values.web.ingress.host }}"
+  NEXT_PUBLIC_SOCKET_URL: "{{ .Values.global.urlScheme }}://{{ .Values.gateway.ingress.host }}"
   AGENT_SERVICE_URL: "http://{{ include "securepipeline.fullname" . }}-agent:{{ .Values.agentService.port }}"
   GATEWAY_URL: "http://{{ include "securepipeline.fullname" . }}-gateway:{{ .Values.gateway.port }}"

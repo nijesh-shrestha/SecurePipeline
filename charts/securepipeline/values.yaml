@@ -8,6 +8,7 @@ global:
   imageOwner: securepipeline-org
   imagePullSecrets: []
   environment: development
+  urlScheme: http
 
 # Credentials are rendered into a Secret by this chart (see templates/secret.yaml).
 # Set secrets.createSecret=false and provide existingSecret to manage them externally.

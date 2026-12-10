@@ -1,6 +1,7 @@
 # Production overrides for securepipeline
 global:
   environment: production
+  urlScheme: https
 
 gateway:
   replicas: 3
