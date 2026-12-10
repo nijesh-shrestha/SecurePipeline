@@ -1,0 +1,32 @@
+
+import { NextRequest, NextResponse } from 'next/server';
+import { serverConfig } from '@/lib/config';
+
+export async function POST(req: NextRequest) {
+  const body = await req.json().catch(() => null);
+
+  if (!body || typeof body.token !== 'string') {
+    return NextResponse.json({ error: 'invalid_request' }, { status: 400 });
+  }
+
+  try {
+    const upstream = await fetch(
+      `${serverConfig.agentServiceUrl}/api/v1/auth/verify-email`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        cache: 'no-store',
+      },
+    );
+
+    const data = await upstream.json().catch(() => ({}));
+
+    return NextResponse.json(data, { status: upstream.status });
+  } catch {
+    return NextResponse.json(
+      { error: 'authentication_service_unavailable' },
+      { status: 503 },
+    );
+  }
+}

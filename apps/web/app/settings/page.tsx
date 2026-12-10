@@ -46,7 +46,6 @@ export default async function SettingsPage() {
     'GEMINI_API_KEY',
     'DATABASE_URL',
     'REDIS_URL',
-    'NEXTAUTH_SECRET',
   ];
 
   return (
