@@ -34,4 +34,17 @@ describe('verifyGitHubSignature', () => {
   it('rejects a non-sha256 or malformed signature without throwing', () => {
     expect(verifyGitHubSignature(payload, 'nope', secret)).toBe(false);
   });
+
+  it('rejects an empty secret', () => {
+    const sig = sign(payload, '');
+    expect(verifyGitHubSignature(payload, sig, '')).toBe(false);
+  });
+
+  it('rejects an incorrectly formatted signature', () => {
+    expect(verifyGitHubSignature(payload, 'SHA256=abcd', secret)).toBe(false);
+  });
+
+  it('rejects a signature with an incorrect digest length', () => {
+    expect(verifyGitHubSignature(payload, 'sha256=abcd', secret)).toBe(false);
+  });
 });

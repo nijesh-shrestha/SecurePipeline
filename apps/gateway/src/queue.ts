@@ -24,6 +24,54 @@ export async function enqueuePrJob(job: PrJob, client: Redis = redis): Promise<v
   await client.lpush(KEYS.prQueue, JSON.stringify(job));
 }
 
+const GITHUB_DELIVERY_TTL_SECONDS = 7 * 24 * 60 * 60;
+
+const ENQUEUE_GITHUB_DELIVERY_SCRIPT = `
+  local reserved = redis.call(
+    'SET',
+    KEYS[1],
+    '1',
+    'EX',
+    ARGV[1],
+    'NX'
+  )
+
+  if not reserved then
+    return 0
+  end
+
+  local result = redis.pcall('LPUSH', KEYS[2], ARGV[2])
+
+  if type(result) == 'table' and result.err then
+    redis.call('DEL', KEYS[1])
+    return redis.error_reply(result.err)
+  end
+
+  return 1
+`;
+
+/**
+ * Atomically deduplicate a GitHub delivery and enqueue its PR job.
+ * Returns true when queued, false when already processed.
+ */
+export async function enqueueGitHubDelivery(
+  deliveryId: string,
+  job: PrJob,
+  client: Redis = redis,
+  queueKey: string = KEYS.prQueue,
+): Promise<boolean> {
+  const result = await client.eval(
+    ENQUEUE_GITHUB_DELIVERY_SCRIPT,
+    2,
+    `github:webhook:delivery:${deliveryId}`,
+    queueKey,
+    String(GITHUB_DELIVERY_TTL_SECONDS),
+    JSON.stringify(job),
+  );
+
+  return Number(result) === 1;
+}
+
 /** Non-blocking dequeue used by tests/tools (worker uses BLPOP via Python). */
 export async function popPrJob(client: Redis = redis): Promise<PrJob | null> {
   const raw = await client.rpop(KEYS.prQueue);
