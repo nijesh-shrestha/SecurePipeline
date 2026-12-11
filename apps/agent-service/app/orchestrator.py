@@ -10,6 +10,7 @@ implement a stable ``run(diff, ...) -> structured`` interface, so this module
 is a thin orchestration seam. Google ADK's ``LlmAgent``/``Agent`` wrappers can
 be layered on top without changing agent implementations.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -36,7 +37,9 @@ class ReviewResult:
 class OrchestratorAgent:
     """Top-level orchestrator driving the three sub-agents for one PR."""
 
-    def __init__(self, gemini: GeminiClient, rag_limit: int = 3, rag_threshold: float = 0.75):
+    def __init__(
+        self, gemini: GeminiClient, rag_limit: int = 3, rag_threshold: float = 0.75
+    ):
         self.gemini = gemini
         self.rag_limit = rag_limit
         self.rag_threshold = rag_threshold
@@ -45,7 +48,9 @@ class OrchestratorAgent:
         self.tests = UnitTestGeneratorAgent(gemini)
 
     # --- RAG Tool ---------------------------------------------------------
-    def search_security_rules(self, query_embedding: list[float]) -> list[dict[str, Any]]:
+    def search_security_rules(
+        self, query_embedding: list[float]
+    ) -> list[dict[str, Any]]:
         """ADK Tool binding: query pgvector for relevant security policies.
 
         Mirrors Database_Schema_and_Data_Model.md §5 (cosine similarity over

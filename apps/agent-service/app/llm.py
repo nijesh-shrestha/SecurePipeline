@@ -1,4 +1,3 @@
-
 """AI wrapper for the agent service.
 
 Gemini handles embeddings.
@@ -51,17 +50,14 @@ class GeminiClient:
         result = self._client.models.embed_content(
             model=MODEL_EMBEDDING,
             contents=text,
-            config=types.EmbedContentConfig(
-                output_dimensionality=EMBEDDING_DIM
-            ),
+            config=types.EmbedContentConfig(output_dimensionality=EMBEDDING_DIM),
         )
 
         values = result.embeddings[0].values
 
         if len(values) != EMBEDDING_DIM:
             raise ValueError(
-                f"Unexpected embedding dim {len(values)} "
-                f"(expected {EMBEDDING_DIM})"
+                f"Unexpected embedding dim {len(values)} (expected {EMBEDDING_DIM})"
             )
 
         return values
@@ -94,9 +90,7 @@ class GeminiClient:
         if response_mime_type == "application/json":
             request["response_format"] = {"type": "json_object"}
 
-        response = self._groq_client.chat.completions.create(
-            **request
-        )
+        response = self._groq_client.chat.completions.create(**request)
 
         return response.choices[0].message.content or ""
 

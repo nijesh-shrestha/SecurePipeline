@@ -6,19 +6,19 @@ with Redis caching, inline PR comment posting, and commit status updates.
 Source of truth: API_and_Third_Party_Integration_List.md §2.2/§2.3 + §5
 (rate-limit backoff), CLAUDE.md decision #12 (minimum GitHub App perms).
 """
+
 from __future__ import annotations
 
+import logging
 import os
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
-
-import logging
 
 import httpx
 import jwt  # PyJWT
 import redis
-from datetime import datetime
 
 from .queue import RedisKeys
 
@@ -33,6 +33,7 @@ STATUS_CONTEXT = os.getenv("STATUS_CONTEXT", "DevSecOps AI Guard")
 REDIS_URL = os.getenv("REDIS_URL", "redis://:redis_local@localhost:16379/0")
 
 logger = logging.getLogger(__name__)
+
 
 @dataclass
 class RepoRef:
@@ -56,13 +57,17 @@ class GitHubClient:
         cache_conn: redis.Redis | None = None,
     ) -> None:
         self.app_id = app_id or GITHUB_APP_ID
-        self._private_key = private_key if private_key is not None else GITHUB_PRIVATE_KEY
+        self._private_key = (
+            private_key if private_key is not None else GITHUB_PRIVATE_KEY
+        )
         if private_key_path is None:
             private_key_path = _GITHUB_PRIVATE_KEY_PATH
         if private_key_path and not self._private_key:
             with open(private_key_path, "r", encoding="utf-8") as fh:
                 self._private_key = fh.read()
-        self._cache = cache_conn or redis.Redis.from_url(REDIS_URL, decode_responses=True)
+        self._cache = cache_conn or redis.Redis.from_url(
+            REDIS_URL, decode_responses=True
+        )
         self._installation_token_value: str | None = None
         self._token_expires_at = 0.0
         self._http = httpx.Client(base_url=GITHUB_API, timeout=30.0)
@@ -81,8 +86,10 @@ class GitHubClient:
         """Find the installation id via /app/installations (first match)."""
         resp = self._http.get(
             "/app/installations",
-            headers={"Authorization": f"Bearer {self._app_jwt()}",
-                     "Accept": "application/vnd.github+json"},
+            headers={
+                "Authorization": f"Bearer {self._app_jwt()}",
+                "Accept": "application/vnd.github+json",
+            },
         )
         resp.raise_for_status()
         installations = resp.json()
@@ -100,14 +107,15 @@ class GitHubClient:
         install_id = self._get_installation_id()
         resp = self._http.post(
             f"/app/installations/{install_id}/access_tokens",
-            headers={"Authorization": f"Bearer {self._app_jwt()}",
-                     "Accept": "application/vnd.github+json"},
+            headers={
+                "Authorization": f"Bearer {self._app_jwt()}",
+                "Accept": "application/vnd.github+json",
+            },
         )
         resp.raise_for_status()
         data = resp.json()
         logger.info(
-            "GitHub installation token created successfully; "
-            "repository_count=%d",
+            "GitHub installation token created successfully; repository_count=%d",
             len(data.get("repositories", [])),
         )
         token = data.get("token")

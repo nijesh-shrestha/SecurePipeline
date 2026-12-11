@@ -4,6 +4,7 @@ These are the JSONB contracts that the ADK agents produce and the dashboard
 consumes, so keep field names/values in lock-step with the TS types in
 `apps/gateway/src/types.ts`.
 """
+
 from __future__ import annotations
 
 import enum

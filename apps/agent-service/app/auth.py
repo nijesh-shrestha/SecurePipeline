@@ -1,4 +1,3 @@
-
 """Registration and email verification for SecurePipeline."""
 
 from __future__ import annotations
@@ -18,7 +17,7 @@ from argon2.exceptions import (
     VerificationError,
     VerifyMismatchError,
 )
-from fastapi import APIRouter, HTTPException, status, Request, Response, Depends
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 
 from . import db
@@ -48,9 +47,7 @@ def _session_ttl_seconds() -> int:
         raise RuntimeError("AUTH_SESSION_TTL_HOURS must be an integer")
 
     if not 1 <= hours <= 168:
-        raise RuntimeError(
-            "AUTH_SESSION_TTL_HOURS must be between 1 and 168"
-        )
+        raise RuntimeError("AUTH_SESSION_TTL_HOURS must be between 1 and 168")
 
     return hours * 60 * 60
 
@@ -125,7 +122,7 @@ def _enforce_rate_limit(
             window_seconds,
         )
     except Exception:
-        logging.exception("Authentication rate limiter unavailable")
+        logger.exception("Authentication rate limiter unavailable")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Authentication service temporarily unavailable.",
@@ -137,7 +134,7 @@ def _enforce_rate_limit(
             detail="Too many requests. Please try again later.",
             headers={"Retry-After": str(max(ttl, 1))},
         )
-    
+
 
 def _verification_ttl_hours() -> int:
     """Read and validate the email verification token lifetime."""
@@ -147,9 +144,7 @@ def _verification_ttl_hours() -> int:
         raise RuntimeError("AUTH_VERIFICATION_TTL_HOURS must be an integer")
 
     if not 1 <= hours <= 168:
-        raise RuntimeError(
-            "AUTH_VERIFICATION_TTL_HOURS must be between 1 and 168"
-        )
+        raise RuntimeError("AUTH_VERIFICATION_TTL_HOURS must be between 1 and 168")
 
     return hours
 
@@ -170,9 +165,7 @@ def _send_verification_email(
             detail="Email delivery is not configured. Please try again later.",
         )
 
-    verification_url = (
-        f"{dashboard_url}/verify-email?token={quote(raw_token, safe='')}"
-    )
+    verification_url = f"{dashboard_url}/verify-email?token={quote(raw_token, safe='')}"
 
     safe_name = html.escape(display_name)
     safe_url = html.escape(verification_url, quote=True)
@@ -246,9 +239,10 @@ def register(
         )
 
     # Fail before creating an account if email delivery is unavailable.
-    if not os.getenv("RESEND_API_KEY", "").strip() or not os.getenv(
-        "EMAIL_FROM", ""
-    ).strip():
+    if (
+        not os.getenv("RESEND_API_KEY", "").strip()
+        or not os.getenv("EMAIL_FROM", "").strip()
+    ):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Registration is temporarily unavailable.",
@@ -346,8 +340,7 @@ def register(
 
     return RegisterResponse(
         message=(
-            "If this address can be registered, "
-            "a verification email will be sent."
+            "If this address can be registered, a verification email will be sent."
         )
     )
 
@@ -496,10 +489,11 @@ def login(
         )
 
     # Only the raw token goes to the browser, never into the database.
-    secure_cookie = (
-        os.getenv("COOKIE_SECURE", "false").strip().lower()
-        in {"1", "true", "yes"}
-    )
+    secure_cookie = os.getenv("COOKIE_SECURE", "false").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
 
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
@@ -512,8 +506,6 @@ def login(
     )
 
     return LoginResponse(message="Login successful.")
-
-
 
 
 def get_current_user(request: Request) -> dict:
@@ -582,10 +574,11 @@ def logout(
                 (_token_hash(raw_token),),
             )
 
-    secure_cookie = (
-        os.getenv("COOKIE_SECURE", "false").strip().lower()
-        in {"1", "true", "yes"}
-    )
+    secure_cookie = os.getenv("COOKIE_SECURE", "false").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
 
     response.delete_cookie(
         key=SESSION_COOKIE_NAME,
@@ -596,7 +589,6 @@ def logout(
     )
 
     return LoginResponse(message="Logout successful.")
-
 
 
 def require_role(*allowed_roles: str):
@@ -622,3 +614,42 @@ def get_profile(
 ):
     """Return the currently authenticated user's profile."""
     return current_user
+
+
+@router.get("/repositories/{github_repo_id}/access")
+def check_repository_access(
+    github_repo_id: int,
+    current_user: dict = Depends(get_current_user),
+) -> dict:
+    """Verify that the authenticated user belongs to a repository."""
+
+    if github_repo_id <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Invalid repository ID.",
+        )
+
+    pool = db.init_pool()
+
+    with pool.connection() as conn:
+        row = conn.execute(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM repositories r
+                JOIN repository_memberships rm
+                    ON rm.repository_id = r.id
+                WHERE r.github_repo_id = %s
+                  AND rm.user_id = %s
+            )
+            """,
+            (github_repo_id, current_user["id"]),
+        ).fetchone()
+
+    if not row or not row[0]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have access to this repository.",
+        )
+
+    return {"authorized": True}

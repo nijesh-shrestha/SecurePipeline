@@ -5,16 +5,17 @@ Handles: schema bootstrap on boot, RAG cosine-similarity search of
 
 Source of truth: Database_Schema_and_Data_Model.md §2 (DDL) and §5 (RAG query).
 """
+
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import threading
+from pathlib import Path
 from typing import Any
 
-from psycopg_pool import ConnectionPool
 from psycopg import sql
 from psycopg.types.json import Jsonb
+from psycopg_pool import ConnectionPool
 
 DATABASE_URL = os.getenv(
     "DATABASE_URL",
@@ -143,9 +144,7 @@ def create_report(
             ).fetchone()
 
     if row is None:
-        raise RuntimeError(
-            f"Unable to create or retrieve report for PR #{pr_number}"
-        )
+        raise RuntimeError(f"Unable to create or retrieve report for PR #{pr_number}")
 
     return str(row[0])
 
@@ -206,10 +205,13 @@ def update_report(
     assignments = [
         sql.SQL("{} = {}").format(
             sql.Identifier(column),
-            sql.SQL("%s::jsonb") if column in {
+            sql.SQL("%s::jsonb")
+            if column
+            in {
                 "vulnerabilities",
                 "performance_issues",
-            } else sql.SQL("%s"),
+            }
+            else sql.SQL("%s"),
         )
         for column, _ in updates
     ]
@@ -224,4 +226,6 @@ def update_report(
     with pool.connection() as conn:
         # Reviewed: query uses psycopg.sql composition with controlled identifiers
         # and parameterized values. No untrusted SQL fragments are accepted.
-        conn.execute(query, params)  # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
+        conn.execute(
+            query, params
+        )  # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query

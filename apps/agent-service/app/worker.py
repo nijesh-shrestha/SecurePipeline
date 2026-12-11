@@ -13,29 +13,30 @@ job to the ``pr:dlq`` dead-letter queue.
 
 Source of truth: PROJECT_PLAN.md 4.7, Tech_Stack_and_Architecture_Spec.md §4.
 """
+
 from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
+import uuid
 from datetime import datetime, timezone
 from typing import Any
-import threading
-import uuid
 
 from . import db
 from .github_client import (
-    GitHubClient,
     E2EGitHubClient,
+    GitHubClient,
     RepoRef,
     build_comment_messages,
 )
-from .migrations import run_migrations
 from .llm import GeminiClient
+from .migrations import run_migrations
 from .orchestrator import OrchestratorAgent
 from .queue import (
-    RedisKeys,
     STREAM_CLAIM_IDLE_MS,
+    RedisKeys,
     acknowledge_stream_job_if_owned,
     acquire_review_lock,
     claim_stale_stream_job,
@@ -70,6 +71,7 @@ def _emit(job: dict[str, Any], event: str, data: dict[str, Any] | None = None) -
     msg = {
         "job_id": job["job_id"],
         "pr_id": job["pr_number"],
+        "github_repo_id": job["github_repo_id"],
         "event": event,
         "data": data,
         "timestamp": _now(),
@@ -119,9 +121,11 @@ def process_job(
     )
 
     if not lock_acquired:
-        _emit(job, "REVIEW_DEFERRED", {
-            "reason": "Another worker is processing this PR commit"
-        })
+        _emit(
+            job,
+            "REVIEW_DEFERRED",
+            {"reason": "Another worker is processing this PR commit"},
+        )
         raise ReviewAlreadyProcessing()
 
     stop_heartbeat = threading.Event()
@@ -194,9 +198,13 @@ def process_job(
                 progress_percent="100",
             )
 
-            _emit(job, "DUPLICATE_SKIPPED", {
-                "report_id": report_id,
-            })
+            _emit(
+                job,
+                "DUPLICATE_SKIPPED",
+                {
+                    "report_id": report_id,
+                },
+            )
 
             return
 
@@ -221,10 +229,14 @@ def process_job(
 
         db.update_report(report_id, diff=diff)
 
-        _emit(job, "DIFF_FETCHED", {
-            "commit_sha": commit_sha,
-            "bytes": len(diff),
-        })
+        _emit(
+            job,
+            "DIFF_FETCHED",
+            {
+                "commit_sha": commit_sha,
+                "bytes": len(diff),
+            },
+        )
 
         _session(job, current_agent="RAG Query", progress_percent="20")
 
@@ -278,9 +290,7 @@ def process_job(
             vulnerabilities=vulnerabilities,
             performance_issues=performance_issues,
             generated_tests=generated_tests,
-            execution_time_ms=int(
-                (time.monotonic() - start) * 1000
-            ),
+            execution_time_ms=int((time.monotonic() - start) * 1000),
         )
 
         # --- GitHub comments + status -------------------------------------
@@ -300,23 +310,19 @@ def process_job(
                 comments,
             )
 
-            _emit(job, "COMMENTS_POSTED", {
-                "comments": len(comments),
-            })
+            _emit(
+                job,
+                "COMMENTS_POSTED",
+                {
+                    "comments": len(comments),
+                },
+            )
 
         ensure_lock_owned()
 
-        state = (
-            "failure"
-            if vulnerabilities or performance_issues
-            else "success"
-        )
+        state = "failure" if vulnerabilities or performance_issues else "success"
 
-        critical = sum(
-            1
-            for v in vulnerabilities
-            if v["severity"] == "CRITICAL"
-        )
+        critical = sum(1 for v in vulnerabilities if v["severity"] == "CRITICAL")
 
         description = (
             f"DevSecOps scan complete: {len(vulnerabilities)} vulnerabilities "
@@ -345,10 +351,14 @@ def process_job(
             progress_percent="100",
         )
 
-        _emit(job, "COMPLETED", {
-            "report_id": report_id,
-            "vulnerabilities": len(vulnerabilities),
-        })
+        _emit(
+            job,
+            "COMPLETED",
+            {
+                "report_id": report_id,
+                "vulnerabilities": len(vulnerabilities),
+            },
+        )
 
     except Exception as exc:
         logger.exception("job %s failed", job["job_id"])
@@ -383,8 +393,7 @@ def process_job(
 
         elif owns_lock:
             logger.warning(
-                "job %s failed on an intermediate attempt; "
-                "report remains IN_PROGRESS",
+                "job %s failed on an intermediate attempt; report remains IN_PROGRESS",
                 job["job_id"],
             )
         else:
@@ -397,10 +406,14 @@ def process_job(
         if final_attempt:
             _emit(job, "FAILED", {"error": str(exc)})
         else:
-            _emit(job, "RETRYING", {
-                "error": str(exc),
-                "attempt": int(job.get("_attempts", 0)) + 1,
-            })
+            _emit(
+                job,
+                "RETRYING",
+                {
+                    "error": str(exc),
+                    "attempt": int(job.get("_attempts", 0)) + 1,
+                },
+            )
         raise
 
     finally:
@@ -427,6 +440,7 @@ def process_job(
                 "failed to release review lock for PR #%s",
                 pr_number,
             )
+
 
 def _start_stream_heartbeat(
     message_id: str,
@@ -521,7 +535,6 @@ def run_worker_once(
 
     try:
         while True:
-
             # Do not start or retry processing after losing ownership.
             if ownership_lost is not None and ownership_lost.is_set():
                 logger.warning(
@@ -551,9 +564,7 @@ def run_worker_once(
                     return False
 
                 if message_id is not None:
-                    acknowledged = acknowledge_stream_job_if_owned(
-                        message_id
-                    )
+                    acknowledged = acknowledge_stream_job_if_owned(message_id)
 
                     if not acknowledged:
                         logger.warning(
@@ -575,9 +586,7 @@ def run_worker_once(
                     return False
 
                 if message_id is not None:
-                    acknowledged = acknowledge_stream_job_if_owned(
-                        message_id
-                    )
+                    acknowledged = acknowledge_stream_job_if_owned(message_id)
 
                     if not acknowledged:
                         logger.warning(
@@ -635,7 +644,7 @@ def run_worker_once(
                     retries,
                 )
 
-                time.sleep(min(2 ** current_attempt, 30))
+                time.sleep(min(2**current_attempt, 30))
 
     finally:
         if heartbeat_stop is not None:
@@ -645,16 +654,13 @@ def run_worker_once(
             heartbeat_thread.join(timeout=5)
 
 
-
 def run_forever(stop_event: threading.Event | None = None) -> None:
     """Run the worker until a stop signal is received."""
     logging.basicConfig(level=logging.INFO)
 
     # Standalone worker processes initialize their own pool and migrations.
     # In embedded mode, FastAPI has already initialized both.
-    pool = db.init_pool(
-        max_size=int(os.getenv("MAX_WORKER_THREADS", "4"))
-    )
+    pool = db.init_pool(max_size=int(os.getenv("MAX_WORKER_THREADS", "4")))
 
     if stop_event is None:
         run_migrations(pool)
@@ -668,9 +674,7 @@ def run_forever(stop_event: threading.Event | None = None) -> None:
 
     orchestrator = OrchestratorAgent(gemini)
 
-    logger.info(
-        "worker starting; consuming Redis Streams and legacy queue"
-    )
+    logger.info("worker starting; consuming Redis Streams and legacy queue")
 
     while stop_event is None or not stop_event.is_set():
         try:
