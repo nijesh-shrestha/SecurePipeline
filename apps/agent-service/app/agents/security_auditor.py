@@ -5,6 +5,7 @@ Reviews a PR diff against the OWASP Top 10 + retrieved internal policies
 
 Source of truth: PROJECT_PLAN.md 4.3, Database_Schema_and_Data_Model.md §4.1.
 """
+
 from __future__ import annotations
 
 import json
@@ -95,18 +96,12 @@ def _parse_json_list(raw: str) -> list[dict[str, Any]]:
     elif isinstance(parsed, dict):
         vulnerabilities = parsed.get("vulnerabilities")
     else:
-        raise ValueError(
-            "Security auditor response must be a JSON array or object"
-        )
+        raise TypeError("Security auditor response must be a JSON array or object")
 
     if not isinstance(vulnerabilities, list):
-        raise ValueError(
-            "Missing or invalid 'vulnerabilities' array"
-        )
+        raise TypeError("Missing or invalid 'vulnerabilities' array")
 
     if not all(isinstance(item, dict) for item in vulnerabilities):
-        raise ValueError(
-            "Each vulnerability must be a JSON object"
-        )
+        raise TypeError("Each vulnerability must be a JSON object")
 
     return vulnerabilities

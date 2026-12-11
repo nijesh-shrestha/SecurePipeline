@@ -5,6 +5,7 @@ functions, in the language/framework of the changed files (pytest, jest, Go).
 
 Source of truth: PROJECT_PLAN.md 4.5.
 """
+
 from __future__ import annotations
 
 from ..llm import GeminiClient
@@ -62,17 +63,15 @@ def _extract_tests(raw: str) -> str:
     try:
         obj = json.loads(text)
     except json.JSONDecodeError as exc:
-        raise ValueError(
-            f"Test Generator returned invalid JSON: {exc}"
-        ) from exc
+        raise TypeError(f"Test Generator returned invalid JSON: {exc}") from exc
 
     if not isinstance(obj, dict):
-        raise ValueError("Test Generator response must be a JSON object.")
+        raise TypeError("Test Generator response must be a JSON object.")
 
     generated_tests = obj.get("generated_tests")
 
     if not isinstance(generated_tests, str):
-        raise ValueError(
+        raise TypeError(
             "Test Generator response must contain a string 'generated_tests' field."
         )
 

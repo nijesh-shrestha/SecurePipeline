@@ -6,6 +6,7 @@ indexes, sync calls inside async code, and memory leaks.
 Source of truth: PROJECT_PLAN.md 4.4, Database_Schema_and_Data_Model.md §4.1
 (PerformanceIssue shape).
 """
+
 from __future__ import annotations
 
 import json
@@ -90,27 +91,19 @@ def _parse_json_list(raw: str) -> list[dict[str, Any]]:
     try:
         parsed = json.loads(text)
     except json.JSONDecodeError as exc:
-        raise ValueError(
-            f"Performance Analyst returned invalid JSON: {exc}"
-        ) from exc
+        raise TypeError(f"Performance Analyst returned invalid JSON: {exc}") from exc
 
     if isinstance(parsed, list):
         issues = parsed
     elif isinstance(parsed, dict):
         issues = parsed.get("issues")
     else:
-        raise ValueError(
-            "Performance Analyst response must be a JSON array or object."
-        )
+        raise TypeError("Performance Analyst response must be a JSON array or object.")
 
     if not isinstance(issues, list):
-        raise ValueError(
-            "Performance Analyst response must contain an 'issues' array."
-        )
+        raise TypeError("Performance Analyst response must contain an 'issues' array.")
 
     if not all(isinstance(issue, dict) for issue in issues):
-        raise ValueError(
-            "Every performance issue must be a JSON object."
-        )
+        raise TypeError("Every performance issue must be a JSON object.")
 
     return issues
