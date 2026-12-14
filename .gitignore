@@ -38,7 +38,10 @@ npm-debug.log*
 .vscode/
 *.swp
 
+# Documentation is ignored by default (working notes), except the README that
+# GitHub renders on the repository landing page.
 *.md
+!README.md
 *.pem
 
 .claude
