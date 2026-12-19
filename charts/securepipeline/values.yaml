@@ -28,6 +28,8 @@ secrets:
       -----END RSA PRIVATE KEY-----
   postgres:
     password: "replace-me-pg-password"
+    appPassword: "replace-me-pg-app-password"
+    migrationPassword: "replace-me-pg-migration-password"
   redis:
     password: "replace-me-redis-password"
 
@@ -61,6 +63,20 @@ agentService:
   port: 8000
   service:
     type: ClusterIP
+  # Schema migrations (initContainer, restricted "securepipeline_migrator" role).
+  migrations:
+    # Wait for the bootstrap Job instead of crash-looping on a fresh install.
+    # Must stay above postgres.bootstrap.activeDeadlineSeconds plus margin so a
+    # slow cold start does not make the init container give up mid-bootstrap.
+    waitSeconds: 300
+    retryIntervalSeconds: 5
+    resources:
+      limits:
+        cpu: 500m
+        memory: 256Mi
+      requests:
+        cpu: 50m
+        memory: 64Mi
   resources:
     limits:
       cpu: 1
@@ -91,8 +107,28 @@ postgres:
   enabled: true
   image:
     repository: docker.io/pgvector/pgvector
-    tag: pg16
+    # Pinned by digest below: the tag alone is mutable, the digest is not.
+    tag: 0.8.6-pg16
+    digest: sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
   port: 5432
+  # One-time superuser bootstrap (Helm hook Job): extensions + runtime roles.
+  # Budget: each pod waits up to waitSeconds for an authenticated PostgreSQL
+  # connection, retrying every retryIntervalSeconds; activeDeadlineSeconds caps
+  # the whole Job (including retries) below Helm's default 5-minute (300s) hook
+  # timeout. If you raise these, also raise `helm install/upgrade --timeout`.
+  bootstrap:
+    waitSeconds: 120
+    retryIntervalSeconds: 2
+    backoffLimit: 3
+    activeDeadlineSeconds: 240
+    podAnnotations: {}
+    resources:
+      limits:
+        cpu: 500m
+        memory: 256Mi
+      requests:
+        cpu: 50m
+        memory: 64Mi
   # Size the PVC for the pgvector postgres data volume
   storage:
     size: 10Gi

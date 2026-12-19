@@ -10,23 +10,49 @@ from __future__ import annotations
 
 import os
 import threading
-from pathlib import Path
 from typing import Any
 
 from psycopg import sql
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
+if os.getenv("ENVIRONMENT") == "production" and not os.getenv("DATABASE_URL"):
+    raise RuntimeError("DATABASE_URL must be set in production")
+
 DATABASE_URL = os.getenv(
     "DATABASE_URL",
-    "postgresql://devsecops:devsecops_local@localhost:5433/devsecops_db",
+    "postgresql://securepipeline_app@localhost:5433/devsecops_db",
 )
 
-# Path to the idempotent DDL. Re-run on boot if tables are missing.
-_INIT_DB_SQL = Path(__file__).resolve().parents[2] / "scripts" / "init-db.sql"
+# Bounded server-side timeouts so a stuck query cannot pin a connection (and the
+# caller) forever. Set the corresponding env var to 0 to disable a limit; the
+# migration initContainer does that for statement_timeout, because schema
+# changes may legitimately exceed the application's interactive budget.
+_STATEMENT_TIMEOUT_MS = int(os.getenv("POSTGRES_STATEMENT_TIMEOUT_MS", "30000"))
+_LOCK_TIMEOUT_MS = int(os.getenv("POSTGRES_LOCK_TIMEOUT_MS", "10000"))
+_IDLE_IN_TRANSACTION_TIMEOUT_MS = int(
+    os.getenv("POSTGRES_IDLE_IN_TRANSACTION_TIMEOUT_MS", "60000")
+)
+_CONNECT_TIMEOUT_SECONDS = int(os.getenv("POSTGRES_CONNECT_TIMEOUT_SECONDS", "5"))
+_POOL_ACQUIRE_TIMEOUT_SECONDS = float(
+    os.getenv("POSTGRES_POOL_ACQUIRE_TIMEOUT_SECONDS", "5")
+)
 
 _pool: ConnectionPool | None = None
 _pool_lock = threading.Lock()
+
+
+def _connection_kwargs() -> dict[str, Any]:
+    """libpq settings applied to every pooled connection."""
+    server_options = " ".join(
+        f"-c {name}={value}"
+        for name, value in (
+            ("statement_timeout", _STATEMENT_TIMEOUT_MS),
+            ("lock_timeout", _LOCK_TIMEOUT_MS),
+            ("idle_in_transaction_session_timeout", _IDLE_IN_TRANSACTION_TIMEOUT_MS),
+        )
+    )
+    return {"options": server_options}
 
 
 def init_pool(max_size: int = 4) -> ConnectionPool:
@@ -40,7 +66,11 @@ def init_pool(max_size: int = 4) -> ConnectionPool:
                 min_size=1,
                 max_size=max_size,
                 open=True,
-                timeout=5,
+                timeout=_POOL_ACQUIRE_TIMEOUT_SECONDS,
+                kwargs={
+                    **_connection_kwargs(),
+                    "connect_timeout": _CONNECT_TIMEOUT_SECONDS,
+                },
             )
 
         return _pool

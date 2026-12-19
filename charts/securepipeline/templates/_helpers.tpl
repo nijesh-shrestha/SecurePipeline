@@ -59,6 +59,30 @@ Render the fully-qualified image reference for a component. Usage:
 {{- end }}
 
 {{/*
+Render an infrastructure (non-application) image reference, honouring an
+optional immutable digest pin. Usage:
+   {{ include "securepipeline.datastoreImage" (dict "image" .Values.postgres.image) }}
+When `digest` is set the rendered reference is `repo:tag@sha256:...`, which is
+the recommended production form: the tag stays human-readable while the digest
+guarantees the bytes cannot change under us.
+*/}}
+{{- define "securepipeline.datastoreImage" -}}
+{{- if .image.digest -}}
+{{- printf "%s:%s@%s" .image.repository .image.tag .image.digest -}}
+{{- else -}}
+{{- printf "%s:%s" .image.repository .image.tag -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+ServiceAccount name for a component (one dedicated account per workload).
+Usage: {{ include "securepipeline.serviceAccountName" (dict "ctx" . "component" "gateway") }}
+*/}}
+{{- define "securepipeline.serviceAccountName" -}}
+{{- printf "%s-%s" (include "securepipeline.fullname" .ctx) .component -}}
+{{- end }}
+
+{{/*
 Standard imagePullSecrets block.
 */}}
 {{- define "securepipeline.imagePullSecrets" -}}

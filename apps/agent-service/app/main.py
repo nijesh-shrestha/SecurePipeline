@@ -110,9 +110,16 @@ async def lifespan(_app: FastAPI):
         )
         _redis_startup_thread.start()
 
-        from .migrations import run_migrations
+        run_migrations_on_startup = os.getenv(
+            "RUN_MIGRATIONS",
+            "0" if os.getenv("ENVIRONMENT") == "production" else "1",
+        )
+        if run_migrations_on_startup not in {"0", "1"}:
+            raise RuntimeError("RUN_MIGRATIONS must be 0 or 1")
+        if run_migrations_on_startup == "1":
+            from .migrations import run_migrations
 
-        run_migrations(_db)
+            run_migrations(_db)
 
         if os.getenv("START_WORKER", "0") == "1":
             from . import worker as worker_mod
@@ -151,7 +158,8 @@ async def lifespan(_app: FastAPI):
 
         # Wait until the worker has completely stopped, but never longer than the
         # shutdown budget: a hung external call must not turn SIGTERM into
-        # SIGKILL.
+        # SIGKILL. Kubernetes terminationGracePeriodSeconds is set well above
+        # this value (see the agent Deployment).
         if _worker_thread is not None:
             shutdown_timeout = float(os.getenv("WORKER_SHUTDOWN_TIMEOUT_SECONDS", "25"))
             _worker_thread.join(timeout=shutdown_timeout)

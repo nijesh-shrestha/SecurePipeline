@@ -58,12 +58,15 @@ jobs:
         include:
           - service: gateway
             context: apps/gateway
+            dockerfile: apps/gateway/Dockerfile
 
           - service: agent-service
-            context: apps/agent-service
+            context: .
+            dockerfile: apps/agent-service/Dockerfile
 
           - service: web
             context: apps/web
+            dockerfile: apps/web/Dockerfile
 
     steps:
       - name: Checkout repository
@@ -72,6 +75,7 @@ jobs:
       - name: Build Docker image
         run: |
           docker build \
+            -f ${{ matrix.dockerfile }} \
             -t securepipeline/${{ matrix.service }}:${{ github.sha }} \
             ${{ matrix.context }}
 
