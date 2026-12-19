@@ -18,6 +18,50 @@ spec:
         app.kubernetes.io/component: agent-service
     spec:
       {{- include "securepipeline.imagePullSecrets" . | nindent 6 }}
+      # Long enough for the worker to drain its current job on SIGTERM
+      # (WORKER_SHUTDOWN_TIMEOUT_SECONDS defaults to 25s).
+      terminationGracePeriodSeconds: 60
+      initContainers:
+        # Schema migrations run as the restricted "securepipeline_migrator"
+        # role, never as the superuser. Runtime-role/extension provisioning is
+        # handled once per release by the postgres-bootstrap hook Job, so this
+        # container holds no superuser credential.
+        - name: apply-database-migrations
+          image: {{ include "securepipeline.image" (dict "ctx" . "component" .Values.agentService) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["python", "-m", "app.migrations"]
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          env:
+            - name: ENVIRONMENT
+              value: production
+            - name: DATABASE_URL
+              value: "postgresql://securepipeline_migrator@{{ include "securepipeline.fullname" . }}-postgres:{{ .Values.postgres.port }}/devsecops_db"
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret }}
+                  key: POSTGRES_MIGRATION_PASSWORD
+            # Wait instead of crash-looping while the bootstrap Job provisions
+            # roles/extensions on a fresh install.
+            - name: MIGRATION_WAIT_SECONDS
+              value: {{ .Values.agentService.migrations.waitSeconds | quote }}
+            - name: MIGRATION_RETRY_INTERVAL_SECONDS
+              value: {{ .Values.agentService.migrations.retryIntervalSeconds | quote }}
+            # Schema changes may legitimately exceed the interactive budget.
+            - name: POSTGRES_STATEMENT_TIMEOUT_MS
+              value: "0"
+            - name: POSTGRES_LOCK_TIMEOUT_MS
+              value: "5000"
+            - name: POSTGRES_CONNECT_TIMEOUT_SECONDS
+              value: "5"
+          resources:
+            {{- toYaml .Values.agentService.migrations.resources | nindent 12 }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -40,10 +84,21 @@ spec:
           env:
             - name: PORT
               value: {{ .Values.agentService.port | quote }}
+            - name: ENVIRONMENT
+              value: {{ .Values.global.environment | quote }}
             - name: PYTHONUNBUFFERED
               value: "1"
             - name: COOKIE_SECURE
               value: "true"
+            # Migrations are applied by the initContainer above.
+            - name: RUN_MIGRATIONS
+              value: "0"
+            - name: WORKER_SHUTDOWN_TIMEOUT_SECONDS
+              value: "25"
+            - name: POSTGRES_STATEMENT_TIMEOUT_MS
+              value: "30000"
+            - name: POSTGRES_LOCK_TIMEOUT_MS
+              value: "10000"
 
             # AI credentials
             - name: GEMINI_API_KEY
@@ -70,11 +125,11 @@ spec:
                   key: GITHUB_APP_PRIVATE_KEY
 
             # Database and Redis credentials
-            - name: POSTGRES_PASSWORD
+            - name: PGPASSWORD
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.secrets.existingSecret }}
-                  key: POSTGRES_PASSWORD
+                  key: POSTGRES_APP_PASSWORD
             - name: REDIS_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -83,24 +138,30 @@ spec:
 
             # Construct connection URLs using the injected credentials
             - name: DATABASE_URL
-              value: "postgresql://devsecops:$(POSTGRES_PASSWORD)@{{ include "securepipeline.fullname" . }}-postgres:{{ .Values.postgres.port }}/devsecops_db"
+              value: "postgresql://securepipeline_app@{{ include "securepipeline.fullname" . }}-postgres:{{ .Values.postgres.port }}/devsecops_db"
             - name: REDIS_URL
               value: "redis://:$(REDIS_PASSWORD)@{{ include "securepipeline.fullname" . }}-redis:{{ .Values.redis.port }}/0"
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 60
           livenessProbe:
             httpGet:
               path: /healthz
               port: http
-            initialDelaySeconds: 15
             periodSeconds: 10
+            failureThreshold: 3
           readinessProbe:
             httpGet:
               path: /readyz
               port: http
-            initialDelaySeconds: 5
             periodSeconds: 5
+            failureThreshold: 3
           resources:
             {{- toYaml .Values.agentService.resources | nindent 12 }}
 

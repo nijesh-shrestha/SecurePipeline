@@ -87,6 +87,9 @@ jobs:
     env:
       TEST_DATABASE_URL: postgresql://devsecops:test@localhost:5432/devsecops_test
       TEST_REDIS_URL: redis://localhost:6379/15
+      # Enables the real-PostgreSQL bootstrap/migration integration tests. The
+      # suite creates and drops its own throwaway databases and roles.
+      SECUREPIPELINE_TEST_SUPERUSER_URL: postgresql://devsecops:test@localhost:5432/devsecops_test
 
     steps:
       - uses: actions/checkout@v4
@@ -123,6 +126,13 @@ jobs:
       - name: Pytest (agent-service)
         working-directory: apps/agent-service
         run: pytest -q
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.14.4
+
+      - name: Pytest (PostgreSQL chart contracts)
+        run: pytest tests/test_chart_postgres_bootstrap.py -q
 
   helm-lint:
     name: Helm lint
@@ -175,7 +185,8 @@ jobs:
       - name: Build agent-service
         uses: docker/build-push-action@v6
         with:
-          context: apps/agent-service
+          context: .
+          file: apps/agent-service/Dockerfile
           load: true
           tags: ${{ env.IMAGE_NAMESPACE }}/agent-service:${{ steps.meta.outputs.tag }}
           cache-from: type=gha

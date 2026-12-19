@@ -7,6 +7,7 @@ thread when ``START_WORKER=1`` (local compose single-container mode).
 
 from __future__ import annotations
 
+import logging
 import os
 import threading
 from contextlib import asynccontextmanager
@@ -14,7 +15,7 @@ from contextlib import asynccontextmanager
 import psycopg
 import redis
 import uvicorn
-from fastapi import FastAPI, HTTPException, logger
+from fastapi import FastAPI, HTTPException
 from psycopg_pool import ConnectionPool, PoolTimeout
 from pydantic import BaseModel, Field
 from redis.exceptions import RedisError
@@ -23,6 +24,11 @@ from . import db
 from .auth import router as auth_router
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://:redis_local@localhost:16379/0")
+
+# Module logger. (`from fastapi import logger` yields the fastapi.logger *module*,
+# which has no .info/.warning/.exception attributes — every log call in the
+# worker-crash and shutdown paths used to raise AttributeError.)
+logger = logging.getLogger(__name__)
 
 _db: ConnectionPool | None = None
 _redis_client: redis.Redis | None = None
@@ -46,9 +52,16 @@ async def lifespan(_app: FastAPI):
         _redis_client.ping()
         _app.state.redis = _redis_client
 
-        from .migrations import run_migrations
+        run_migrations_on_startup = os.getenv(
+            "RUN_MIGRATIONS",
+            "0" if os.getenv("ENVIRONMENT") == "production" else "1",
+        )
+        if run_migrations_on_startup not in {"0", "1"}:
+            raise RuntimeError("RUN_MIGRATIONS must be 0 or 1")
+        if run_migrations_on_startup == "1":
+            from .migrations import run_migrations
 
-        run_migrations(_db)
+            run_migrations(_db)
 
         if os.getenv("START_WORKER", "0") == "1":
             from . import worker as worker_mod
@@ -58,7 +71,7 @@ async def lifespan(_app: FastAPI):
             def _run() -> None:
                 try:
                     worker_mod.run_forever(_worker_stop_event)
-                except Exception:  # noqa: BLE001
+                except Exception:
                     logger.exception("Agent worker crashed")
 
             _worker_thread = threading.Thread(
@@ -75,11 +88,20 @@ async def lifespan(_app: FastAPI):
         if _worker_stop_event is not None:
             _worker_stop_event.set()
 
-        # Wait until the worker has completely stopped.
+        # Wait until the worker has completely stopped, but never longer than the
+        # shutdown budget: a hung external call must not turn SIGTERM into
+        # SIGKILL. Kubernetes terminationGracePeriodSeconds is set well above
+        # this value (see the agent Deployment).
         if _worker_thread is not None:
-            _worker_thread.join()
-
-            logger.info("Agent worker stopped successfully")
+            shutdown_timeout = float(os.getenv("WORKER_SHUTDOWN_TIMEOUT_SECONDS", "25"))
+            _worker_thread.join(timeout=shutdown_timeout)
+            if _worker_thread.is_alive():
+                logger.warning(
+                    "Agent worker still running after %.0fs; shutting down anyway",
+                    shutdown_timeout,
+                )
+            else:
+                logger.info("Agent worker stopped successfully")
 
         # Close resources only after the worker has stopped.
         if _redis_client is not None:

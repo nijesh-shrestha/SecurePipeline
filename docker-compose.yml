@@ -67,8 +67,8 @@ services:
 
   agent-service:
     build:
-      context: ./apps/agent-service
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: apps/agent-service/Dockerfile
       target: runner
     container_name: securepipeline-agent
     environment:

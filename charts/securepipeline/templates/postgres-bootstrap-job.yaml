@@ -1,0 +1,117 @@
+{{- if .Values.postgres.enabled }}
+{{/*
+One-time PostgreSQL bootstrap.
+
+This Helm hook Job is the ONLY workload in the release that receives the
+POSTGRES_PASSWORD superuser credential. It creates the extensions that require
+superuser rights (pgvector is not a "trusted" extension), creates/refreshes the
+restricted application and migration roles, and hands schema ownership to the
+migration role. Previously this ran as an initContainer in every agent pod,
+which multiplied superuser credentials across all replicas.
+
+Runs after the release resources are loaded (post-install/post-upgrade) and
+retries until PostgreSQL accepts an authenticated connection
+(BOOTSTRAP_WAIT_SECONDS), so it also works on a fresh install where the
+database is still starting. The default budget (waitSeconds=120 capped by
+activeDeadlineSeconds=240) finishes inside Helm's default 5-minute hook timeout.
+*/}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "securepipeline.fullname" . }}-postgres-bootstrap
+  namespace: {{ include "securepipeline.namespace" . }}
+  labels:
+    {{- include "securepipeline.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgres-bootstrap
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ .Values.postgres.bootstrap.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.postgres.bootstrap.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "securepipeline.labels" . | nindent 8 }}
+        app.kubernetes.io/component: postgres-bootstrap
+      {{- with .Values.postgres.bootstrap.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- include "securepipeline.imagePullSecrets" . | nindent 6 }}
+      restartPolicy: Never
+      serviceAccountName: {{ include "securepipeline.serviceAccountName" (dict "ctx" . "component" "postgres-bootstrap") }}
+      automountServiceAccountToken: false
+      # uid/gid 999 = the "postgres" account inside the pinned pgvector image.
+      # (The upstream Docker Hub "postgres" image uses 70; using the wrong uid
+      # here makes the Job fail with "user not found" before psql ever runs.)
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: provision-runtime-roles
+          image: {{ include "securepipeline.datastoreImage" (dict "image" .Values.postgres.image) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/bin/sh", "/scripts/create-app-role.sh"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop:
+                - ALL
+          env:
+            - name: PGHOST
+              value: {{ include "securepipeline.fullname" . }}-postgres
+            - name: PGPORT
+              value: {{ .Values.postgres.port | quote }}
+            - name: POSTGRES_DB
+              value: devsecops_db
+            - name: POSTGRES_USER
+              value: devsecops
+            - name: POSTGRES_APP_USER
+              value: securepipeline_app
+            - name: POSTGRES_MIGRATION_USER
+              value: securepipeline_migrator
+            - name: BOOTSTRAP_WAIT_SECONDS
+              value: {{ .Values.postgres.bootstrap.waitSeconds | quote }}
+            - name: BOOTSTRAP_RETRY_SECONDS
+              value: {{ .Values.postgres.bootstrap.retryIntervalSeconds | quote }}
+            # Superuser credential: scoped to this Job only.
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret }}
+                  key: POSTGRES_PASSWORD
+            - name: POSTGRES_APP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret }}
+                  key: POSTGRES_APP_PASSWORD
+            - name: POSTGRES_MIGRATION_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret }}
+                  key: POSTGRES_MIGRATION_PASSWORD
+          volumeMounts:
+            - name: postgres-init
+              mountPath: /scripts
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            {{- toYaml .Values.postgres.bootstrap.resources | nindent 12 }}
+      volumes:
+        - name: postgres-init
+          configMap:
+            name: {{ include "securepipeline.fullname" . }}-postgres-init
+            defaultMode: 0444
+        - name: tmp
+          emptyDir: {}
+{{- end }}

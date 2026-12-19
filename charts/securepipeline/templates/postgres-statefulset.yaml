@@ -20,6 +20,9 @@ spec:
         app.kubernetes.io/component: postgres
     spec:
       {{- include "securepipeline.imagePullSecrets" . | nindent 6 }}
+      serviceAccountName: {{ include "securepipeline.serviceAccountName" (dict "ctx" . "component" "postgres") }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
       securityContext:
         runAsNonRoot: true
         runAsUser: 999
@@ -27,9 +30,46 @@ spec:
         fsGroup: 999
         seccompProfile:
           type: RuntimeDefault
+      initContainers:
+        # Fresh local-path/hostPath PVCs do not get ownership adjusted by
+        # fsGroup, so the data directory is root-owned and PostgreSQL (uid 999)
+        # cannot run initdb on it. Fix ownership before the server starts.
+        # This is the only container that runs as uid 0; it keeps a read-only
+        # root filesystem, drops ALL capabilities and adds back only those
+        # required to create/chown/chmod the mounted data directory.
+        - name: prepare-data-directory
+          image: {{ include "securepipeline.datastoreImage" (dict "image" .Values.postgres.image) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              mkdir -p /var/lib/postgresql/data/pgdata
+              chown 999:999 /var/lib/postgresql/data/pgdata
+              chmod 0700 /var/lib/postgresql/data/pgdata
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: false
+            runAsUser: 0
+            runAsGroup: 0
+            capabilities:
+              drop:
+                - ALL
+              add:
+                - CHOWN
+                - DAC_OVERRIDE
+                - FOWNER
+          volumeMounts:
+            # Mount the volume root (not the pgdata subPath) so pgdata can be
+            # created and fixed up even on a brand-new volume.
+            - name: data
+              mountPath: /var/lib/postgresql/data
+          resources:
+            {{- toYaml .Values.postgres.resources | nindent 12 }}
       containers:
         - name: postgres
-          image: "{{ .Values.postgres.image.repository }}:{{ .Values.postgres.image.tag }}"
+          image: {{ include "securepipeline.datastoreImage" (dict "image" .Values.postgres.image) }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext:
             allowPrivilegeEscalation: false
@@ -59,16 +99,21 @@ spec:
               mountPath: /var/run/postgresql
             - name: tmp
               mountPath: /tmp
+          startupProbe:
+            exec:
+              command: ["pg_isready", "-U", "devsecops", "-d", "devsecops_db"]
+            periodSeconds: 5
+            failureThreshold: 60
           livenessProbe:
             exec:
               command: ["pg_isready", "-U", "devsecops", "-d", "devsecops_db"]
-            initialDelaySeconds: 20
             periodSeconds: 10
+            failureThreshold: 3
           readinessProbe:
             exec:
               command: ["pg_isready", "-U", "devsecops", "-d", "devsecops_db"]
-            initialDelaySeconds: 10
             periodSeconds: 5
+            failureThreshold: 3
           resources:
             {{- toYaml .Values.postgres.resources | nindent 12 }}
       volumes:

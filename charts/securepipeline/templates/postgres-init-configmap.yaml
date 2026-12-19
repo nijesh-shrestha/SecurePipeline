@@ -1,0 +1,12 @@
+{{- if .Values.postgres.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "securepipeline.fullname" . }}-postgres-init
+  namespace: {{ include "securepipeline.namespace" . }}
+  labels:
+    {{- include "securepipeline.labels" . | nindent 4 }}
+data:
+  create-app-role.sh: |-
+{{ .Files.Get "files/create-app-role.sh" | indent 4 }}
+{{- end }}
