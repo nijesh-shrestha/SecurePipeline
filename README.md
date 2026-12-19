@@ -254,6 +254,18 @@ Migrations run as the **non-superuser** `securepipeline_migrator` role, which ow
 schema. Extensions that require superuser rights (`vector` is not a *trusted* extension) are created
 by the bootstrap step, not by migrations.
 
+## Redis startup resilience
+
+Redis startup is retried in a background thread with bounded exponential backoff, so a cold-start
+DNS or connection failure does not block FastAPI startup or crash-loop the agent pod. `/healthz`
+stays independent of Redis and Postgres; `/readyz` returns `503` while Redis is unavailable and
+turns `200` once Redis answers, including after the startup retry budget is exhausted, without a pod
+restart. Shutdown cancels any pending retry and closes the Redis client.
+
+Tune the bounds with `REDIS_CONNECT_TIMEOUT_SECONDS`, `REDIS_SOCKET_TIMEOUT_SECONDS`,
+`REDIS_STARTUP_MAX_ATTEMPTS`, `REDIS_RETRY_BASE_DELAY_SECONDS`, `REDIS_RETRY_MAX_DELAY_SECONDS`, and
+`REDIS_STARTUP_WAIT_SECONDS` (see `.env.example`).
+
 ## Security model
 
 The project treats its own plumbing as part of the product.

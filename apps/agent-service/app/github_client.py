@@ -20,7 +20,10 @@ import httpx
 import jwt  # PyJWT
 import redis
 
-from .queue import RedisKeys
+from .queue import RedisKeys, get_redis
+
+if os.getenv("ENVIRONMENT") == "production" and not os.getenv("REDIS_URL"):
+    raise RuntimeError("REDIS_URL must be set in production")
 
 GITHUB_API = "https://api.github.com"
 GITHUB_APP_ID = os.getenv("GITHUB_APP_ID", "")
@@ -29,8 +32,6 @@ GITHUB_PRIVATE_KEY = os.getenv("GITHUB_APP_PRIVATE_KEY", "")
 
 APP_SLUG = os.getenv("GITHUB_APP_SLUG", "securepipeline")
 STATUS_CONTEXT = os.getenv("STATUS_CONTEXT", "DevSecOps AI Guard")
-
-REDIS_URL = os.getenv("REDIS_URL", "redis://:redis_local@localhost:16379/0")
 
 logger = logging.getLogger(__name__)
 
@@ -65,9 +66,7 @@ class GitHubClient:
         if private_key_path and not self._private_key:
             with open(private_key_path, "r", encoding="utf-8") as fh:
                 self._private_key = fh.read()
-        self._cache = cache_conn or redis.Redis.from_url(
-            REDIS_URL, decode_responses=True
-        )
+        self._cache = cache_conn or get_redis()
         self._installation_token_value: str | None = None
         self._token_expires_at = 0.0
         self._http = httpx.Client(base_url=GITHUB_API, timeout=30.0)
