@@ -17,7 +17,10 @@ from typing import Any
 
 import redis
 
-REDIS_URL = os.getenv("REDIS_URL", "redis://:redis_local@localhost:16379/0")
+if os.getenv("ENVIRONMENT") == "production" and not os.getenv("REDIS_URL"):
+    raise RuntimeError("REDIS_URL must be set in production")
+
+REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:16379/0")
 
 
 class RedisKeys:
@@ -46,8 +49,36 @@ STREAM_CLAIM_IDLE_MS = 10 * 60 * 1000
 STREAM_CLAIM_CURSOR = "0-0"
 
 
+DEFAULT_REDIS_CONNECT_TIMEOUT_SECONDS = 2.0
+DEFAULT_REDIS_SOCKET_TIMEOUT_SECONDS = 15.0
+
+
+def _redis_timeout(name: str, default: str) -> float:
+    raw = os.getenv(name, default)
+    try:
+        return max(0.1, float(raw))
+    except ValueError as exc:
+        raise RuntimeError(f"{name} must be a number") from exc
+
+
 def get_redis() -> redis.Redis:
-    return redis.Redis.from_url(REDIS_URL, decode_responses=True)
+    return redis.Redis.from_url(
+        os.getenv("REDIS_URL", REDIS_URL),
+        username=os.getenv("REDIS_USERNAME") or None,
+        password=os.getenv("REDIS_PASSWORD") or None,
+        decode_responses=True,
+        # Bound DNS/connect attempts so a dead Redis cannot hang readiness or
+        # startup retries indefinitely. The socket timeout stays comfortably
+        # above the worker's blocking stream read timeout.
+        socket_connect_timeout=_redis_timeout(
+            "REDIS_CONNECT_TIMEOUT_SECONDS",
+            str(DEFAULT_REDIS_CONNECT_TIMEOUT_SECONDS),
+        ),
+        socket_timeout=_redis_timeout(
+            "REDIS_SOCKET_TIMEOUT_SECONDS",
+            str(DEFAULT_REDIS_SOCKET_TIMEOUT_SECONDS),
+        ),
+    )
 
 
 def acquire_review_lock(

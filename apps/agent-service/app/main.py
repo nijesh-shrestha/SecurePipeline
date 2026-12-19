@@ -7,6 +7,7 @@ thread when ``START_WORKER=1`` (local compose single-container mode).
 
 from __future__ import annotations
 
+import logging
 import os
 import threading
 from contextlib import asynccontextmanager
@@ -14,18 +15,25 @@ from contextlib import asynccontextmanager
 import psycopg
 import redis
 import uvicorn
-from fastapi import FastAPI, HTTPException, logger
+from fastapi import FastAPI, HTTPException, Response, status
 from psycopg_pool import ConnectionPool, PoolTimeout
 from pydantic import BaseModel, Field
 from redis.exceptions import RedisError
 
 from . import db
 from .auth import router as auth_router
+from .queue import get_redis
+from .redis_startup import RedisRetryPolicy, wait_for_redis
 
-REDIS_URL = os.getenv("REDIS_URL", "redis://:redis_local@localhost:16379/0")
+# Module logger. (`from fastapi import logger` yields the fastapi.logger *module*,
+# which has no .info/.warning/.exception attributes — every log call in the
+# worker-crash and shutdown paths used to raise AttributeError.)
+logger = logging.getLogger(__name__)
 
 _db: ConnectionPool | None = None
 _redis_client: redis.Redis | None = None
+_redis_startup_stop_event: threading.Event | None = None
+_redis_startup_thread: threading.Thread | None = None
 _worker_thread: threading.Thread | None = None
 _worker_stop_event: threading.Event | None = None
 
@@ -33,18 +41,74 @@ _worker_stop_event: threading.Event | None = None
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     global _db, _redis_client, _worker_thread, _worker_stop_event
+    global _redis_startup_stop_event, _redis_startup_thread
 
     _db = db.init_pool(max_size=int(os.getenv("MAX_WORKER_THREADS", "4")))
 
-    _redis_client = redis.Redis.from_url(
-        REDIS_URL,
-        decode_responses=True,
-    )
-
     try:
-        # Verify Redis before startup completes.
-        _redis_client.ping()
-        _app.state.redis = _redis_client
+        # Redis is initialized lazily (redis-py connects on the first command).
+        # Wait for it with bounded exponential backoff in a background thread so
+        # a cold-start DNS/connection failure cannot crash the process or block
+        # liveness probes. Readiness keeps probing the real dependency.
+        try:
+            _redis_client = get_redis()
+        except (RedisError, OSError) as exc:
+            logger.warning(
+                "Could not construct Redis client during startup (%s: %s); "
+                "continuing unready",
+                type(exc).__name__,
+                exc,
+            )
+            _redis_client = None
+
+        if _redis_client is not None:
+            _app.state.redis = _redis_client
+
+        redis_stop_event = threading.Event()
+        _redis_startup_stop_event = redis_stop_event
+        initial_redis_client = _redis_client
+
+        def _publish_redis_client(client: redis.Redis) -> None:
+            global _redis_client
+
+            if redis_stop_event.is_set():
+                try:
+                    client.close()
+                except Exception:
+                    logger.debug("Failed closing late Redis client", exc_info=True)
+                return
+            _redis_client = client
+            _app.state.redis = client
+
+        def _wait_for_redis() -> None:
+            try:
+                ready = wait_for_redis(
+                    initial_redis_client,
+                    client_factory=get_redis if initial_redis_client is None else None,
+                    on_client=_publish_redis_client,
+                    policy=RedisRetryPolicy.from_env(),
+                    stop_event=redis_stop_event,
+                )
+            except Exception:
+                logger.exception("Redis startup readiness check crashed")
+                return
+
+            if ready:
+                logger.info("Redis is available for the agent service")
+            elif not redis_stop_event.is_set():
+                # Keep serving liveness/readiness; a later /readyz probe can
+                # still observe recovery without a pod restart.
+                logger.warning(
+                    "Redis unavailable after bounded startup retries; "
+                    "continuing unready so recovery can be observed by readiness"
+                )
+
+        _redis_startup_thread = threading.Thread(
+            target=_wait_for_redis,
+            daemon=True,
+            name="redis-startup-retry",
+        )
+        _redis_startup_thread.start()
 
         from .migrations import run_migrations
 
@@ -58,7 +122,7 @@ async def lifespan(_app: FastAPI):
             def _run() -> None:
                 try:
                     worker_mod.run_forever(_worker_stop_event)
-                except Exception:  # noqa: BLE001
+                except Exception:
                     logger.exception("Agent worker crashed")
 
             _worker_thread = threading.Thread(
@@ -71,23 +135,46 @@ async def lifespan(_app: FastAPI):
         yield
 
     finally:
+        # Stop Redis startup retries first; the backoff wait is interruptible.
+        if _redis_startup_stop_event is not None:
+            _redis_startup_stop_event.set()
+        if _redis_startup_thread is not None:
+            _redis_startup_thread.join(timeout=5)
+            if _redis_startup_thread.is_alive():
+                logger.warning(
+                    "Redis startup retry thread still running after shutdown wait"
+                )
+
         # Signal the worker to stop after its current job.
         if _worker_stop_event is not None:
             _worker_stop_event.set()
 
-        # Wait until the worker has completely stopped.
+        # Wait until the worker has completely stopped, but never longer than the
+        # shutdown budget: a hung external call must not turn SIGTERM into
+        # SIGKILL.
         if _worker_thread is not None:
-            _worker_thread.join()
-
-            logger.info("Agent worker stopped successfully")
+            shutdown_timeout = float(os.getenv("WORKER_SHUTDOWN_TIMEOUT_SECONDS", "25"))
+            _worker_thread.join(timeout=shutdown_timeout)
+            if _worker_thread.is_alive():
+                logger.warning(
+                    "Agent worker still running after %.0fs; shutting down anyway",
+                    shutdown_timeout,
+                )
+            else:
+                logger.info("Agent worker stopped successfully")
 
         # Close resources only after the worker has stopped.
         if _redis_client is not None:
-            _redis_client.close()
+            try:
+                _redis_client.close()
+            except Exception:
+                logger.warning("Failed to close Redis client", exc_info=True)
             _redis_client = None
 
         db.close_pool()
 
+        _redis_startup_thread = None
+        _redis_startup_stop_event = None
         _worker_thread = None
         _worker_stop_event = None
 
@@ -108,28 +195,50 @@ async def healthz() -> HealthStatus:
 
 
 @app.get("/readyz")
-async def readyz() -> HealthStatus:
-    checks: dict[str, str] = {}
-    ok = True
+def readyz(response: Response) -> HealthStatus:
+    """Readiness: 200 only when every required dependency is usable.
 
-    if _db is not None:
+    This endpoint is deliberately synchronous so FastAPI runs it in the worker
+    threadpool: a slow/blocked Redis or PostgreSQL connection check cannot block
+    the event loop or delay /healthz liveness probes.
+
+    Liveness deliberately stays dependency-free so a broken dependency does not
+    trigger a container restart loop; it takes the pod out of the Service
+    endpoints instead.
+    """
+    checks: dict[str, str] = {}
+    ready = True
+
+    if _db is None:
+        checks["postgres"] = "down"
+        ready = False
+    else:
         try:
             with _db.connection() as conn:
                 conn.execute("SELECT 1")
             checks["postgres"] = "up"
-        except (psycopg.Error, PoolTimeout):
+        except (psycopg.Error, PoolTimeout, OSError):
             checks["postgres"] = "down"
-            ok = False
+            ready = False
 
-    if _redis_client is not None:
+    if _redis_client is None:
+        checks["redis"] = "down"
+        ready = False
+    else:
         try:
-            _redis_client.ping()
+            if not _redis_client.ping():
+                raise redis.exceptions.ConnectionError(
+                    "Redis PING returned a falsy response"
+                )
             checks["redis"] = "up"
-        except RedisError:
+        except (RedisError, OSError):
             checks["redis"] = "down"
-            ok = False
+            ready = False
 
-    return HealthStatus(status="ok" if ok else "error", checks=checks)
+    if not ready:
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+
+    return HealthStatus(status="ok" if ready else "error", checks=checks)
 
 
 # ---------------------------------------------------------------------------
