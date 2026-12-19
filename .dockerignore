@@ -1,0 +1,60 @@
+# Build context filter for repository-root image builds (agent-service uses
+# this layout; see apps/agent-service/Dockerfile).
+#
+# This file defines what reaches the Docker daemon when the repository root is
+# the build context. Keep it strict: credentials, VCS metadata, developer
+# tooling, cluster manifests and documentation are never needed to build a
+# runtime image.
+
+# Git and local tooling
+.git/
+.gitignore
+.claude/
+.vscode/
+
+# Secrets and environment files
+#
+# NOTE: dockerignore patterns are matched against the context ROOT, so a bare
+# ".env" only excludes ./.env — it does NOT exclude apps/web/.env. Every rule
+# that must apply at any depth needs the "**/" prefix. This was a real leak:
+# apps/web/.env used to be copied into the web image by "COPY apps/web ...".
+**/.env
+**/.env.*
+!**/.env.example
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+
+# Dependencies (installed inside the image, never copied from the host)
+**/node_modules/
+**/.pnpm-store/
+**/.venv/
+**/venv/
+
+# Python caches
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/
+
+# Build and test output
+**/dist/
+**/.next/
+**/build/
+**/coverage/
+**/.coverage
+**/*.log
+**/*.tsbuildinfo
+
+# Cluster / infrastructure manifests: consumed by Helm/kubectl, not by images
+charts/
+k8s/
+local-k8s/
+.github/
+docs/
+
+# Local OS and editor files
+.DS_Store
+*.swp

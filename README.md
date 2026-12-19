@@ -343,8 +343,13 @@ helm install securepipeline charts/securepipeline -n devsecops \
 
 On install and on every upgrade, a `post-install,post-upgrade` hook Job (`…-postgres-bootstrap`)
 creates the required extensions and re-asserts the runtime roles from the Secret. It is the only
-workload that receives the superuser credential. Before applying network policies, make sure your
-ingress controller's namespace label matches the selector in `k8s/networkpolicy.yaml`.
+workload that receives the superuser credential. The Job's default budget (`waitSeconds: 120`,
+`activeDeadlineSeconds: 240`, `retryIntervalSeconds: 2`) finishes inside Helm's default 5-minute
+hook timeout, while the agent migration initContainer waits `agentService.migrations.waitSeconds`
+(default 300) to cover the full bootstrap window. If you raise the bootstrap deadline, raise
+`helm install/upgrade --timeout` and `agentService.migrations.waitSeconds` together. Before applying
+network policies, make sure your ingress controller's namespace label matches the selector in
+`k8s/networkpolicy.yaml`.
 
 ## CI/CD
 
