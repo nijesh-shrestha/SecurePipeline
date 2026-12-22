@@ -15,12 +15,13 @@ from contextlib import asynccontextmanager
 import psycopg
 import redis
 import uvicorn
-from fastapi import FastAPI, HTTPException, Response, status
+from fastapi import Depends, FastAPI, HTTPException, Response, status
 from psycopg_pool import ConnectionPool, PoolTimeout
 from pydantic import BaseModel, Field
 from redis.exceptions import RedisError
 
 from . import db
+from .auth import get_current_user
 from .auth import router as auth_router
 from .queue import get_redis
 from .redis_startup import RedisRetryPolicy, wait_for_redis
@@ -270,7 +271,11 @@ class RuleOut(BaseModel):
 
 
 @app.get("/api/v1/rules")
-async def list_rules(limit: int = 100, offset: int = 0) -> list[RuleOut]:
+async def list_rules(
+    limit: int = 100,
+    offset: int = 0,
+    current_user: dict = Depends(get_current_user),
+) -> list[RuleOut]:
     if _db is None:
         raise HTTPException(503, "database not ready")
     with _db.connection() as conn:
@@ -294,8 +299,16 @@ async def list_rules(limit: int = 100, offset: int = 0) -> list[RuleOut]:
 
 
 @app.post("/api/v1/rules", status_code=201)
-async def create_rule(rule: RuleCreate) -> RuleOut:
+async def create_rule(
+    rule: RuleCreate,
+    current_user: dict = Depends(get_current_user),
+) -> RuleOut:
     """Create a rule, generating its embedding via Gemini on the fly."""
+    if current_user["platform_role"] != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="You do not have permission to perform this action.",
+        )
     if _db is None:
         raise HTTPException(503, "database not ready")
     from .llm import GeminiClient
@@ -323,7 +336,10 @@ class RagSearchRequest(BaseModel):
 
 
 @app.post("/api/v1/rag/search")
-async def rag_search(req: RagSearchRequest) -> list[dict]:
+async def rag_search(
+    req: RagSearchRequest,
+    current_user: dict = Depends(get_current_user),
+) -> list[dict]:
     """Embed a query and return the top matching security rules."""
     if _db is None:
         raise HTTPException(503, "database not ready")
@@ -347,7 +363,9 @@ class SettingsOut(BaseModel):
 
 
 @app.get("/api/v1/settings")
-async def get_settings() -> SettingsOut:
+async def get_settings(
+    current_user: dict = Depends(get_current_user),
+) -> SettingsOut:
     """Summarise which external integrations are configured (never reveal secrets)."""
     return SettingsOut(
         github_app_configured=bool(
@@ -364,7 +382,11 @@ async def get_settings() -> SettingsOut:
 
 
 @app.get("/api/v1/reports")
-async def list_reports(limit: int = 50, offset: int = 0) -> list[dict]:
+async def list_reports(
+    limit: int = 50,
+    offset: int = 0,
+    current_user: dict = Depends(get_current_user),
+) -> list[dict]:
     """Recent review reports, joined to their repo full_name, newest first."""
     if _db is None:
         raise HTTPException(503, "database not ready")
@@ -377,16 +399,31 @@ async def list_reports(limit: int = 50, offset: int = 0) -> list[dict]:
                    r.vulnerabilities::text, r.performance_issues::text, r.diff
             FROM review_reports r
             LEFT JOIN repositories repo ON repo.id = r.repo_id
+            WHERE %s = 'admin'
+               OR EXISTS (
+                    SELECT 1
+                    FROM repository_memberships rm
+                    WHERE rm.repository_id = r.repo_id
+                      AND rm.user_id = %s
+               )
             ORDER BY r.created_at DESC
             LIMIT %s OFFSET %s
             """,
-            (limit, offset),
+            (
+                current_user["platform_role"],
+                current_user["id"],
+                limit,
+                offset,
+            ),
         ).fetchall()
     return [_report_row_to_dict(row) for row in rows]
 
 
 @app.get("/api/v1/reports/{report_id}")
-async def get_report(report_id: str) -> dict:
+async def get_report(
+    report_id: str,
+    current_user: dict = Depends(get_current_user),
+) -> dict:
     """Full report detail including vulnerabilities, perf issues and generated tests."""
     if _db is None:
         raise HTTPException(503, "database not ready")
@@ -397,20 +434,37 @@ async def get_report(report_id: str) -> dict:
                    r.execution_time_ms, r.created_at::text, r.updated_at::text,
                    COALESCE(repo.full_name, '(unknown repo)'),
                    r.vulnerabilities::text, r.performance_issues::text,
-                   r.generated_tests, r.diff
+                   r.generated_tests, r.diff,
+                   CASE
+                       WHEN %s = 'admin' THEN TRUE
+                       ELSE EXISTS (
+                           SELECT 1
+                           FROM repository_memberships rm
+                           WHERE rm.repository_id = r.repo_id
+                             AND rm.user_id = %s
+                       )
+                   END AS has_access
             FROM review_reports r
             LEFT JOIN repositories repo ON repo.id = r.repo_id
             WHERE r.id = %s
             """,
-            (report_id,),
+            (
+                current_user["platform_role"],
+                current_user["id"],
+                report_id,
+            ),
         ).fetchone()
     if row is None:
         raise HTTPException(404, "report not found")
+    if not row[13]:
+        raise HTTPException(403, "You do not have access to this report.")
     return _report_row_to_dict(row, include_detail=True)
 
 
 @app.get("/api/v1/repositories")
-async def list_repositories() -> list[dict]:
+async def list_repositories(
+    current_user: dict = Depends(get_current_user),
+) -> list[dict]:
     """Repositories with scan counts and their latest report status."""
     if _db is None:
         raise HTTPException(503, "database not ready")
@@ -425,9 +479,17 @@ async def list_repositories() -> list[dict]:
                     ORDER BY rep2.created_at DESC LIMIT 1) AS last_status
             FROM repositories repo
             LEFT JOIN review_reports rep ON rep.repo_id = repo.id
+            WHERE %s = 'admin'
+               OR EXISTS (
+                    SELECT 1
+                    FROM repository_memberships rm
+                    WHERE rm.repository_id = repo.id
+                      AND rm.user_id = %s
+               )
             GROUP BY repo.id
             ORDER BY repo.updated_at DESC
-            """
+            """,
+            (current_user["platform_role"], current_user["id"]),
         ).fetchall()
     result: list[dict] = []
     for r in rows:
@@ -447,20 +509,31 @@ async def list_repositories() -> list[dict]:
 
 
 @app.get("/api/v1/metrics")
-async def queue_metrics() -> dict:
+async def queue_metrics(
+    current_user: dict = Depends(get_current_user),
+) -> dict:
     """Live Redis queue/worker metrics for the dashboard status bar & overview."""
+    if current_user["platform_role"] != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="You do not have permission to perform this action.",
+        )
     if _redis_client is None:
         raise HTTPException(503, "redis not ready")
     try:
         queue_depth = _redis_client.llen("pr:queue")
         dlq_depth = _redis_client.llen("pr:dlq")
-        sessions = _redis_client.keys("agent:session:*")
+        # SCAN rather than KEYS: the agent ACL grants +scan (not +keys), and
+        # KEYS blocks the single-threaded server for the whole keyspace.
+        active_sessions = sum(
+            1 for _ in _redis_client.scan_iter(match="agent:session:*", count=500)
+        )
     except Exception as exc:
         raise HTTPException(503, f"redis error: {exc}") from exc
     return {
         "pr_queue_depth": queue_depth,
         "pr_dlq_depth": dlq_depth,
-        "active_sessions": len(sessions),
+        "active_sessions": active_sessions,
     }
 
 
