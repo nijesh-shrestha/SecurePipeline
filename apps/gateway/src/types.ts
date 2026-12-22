@@ -45,6 +45,7 @@ export interface PrJob {
 export interface AgentEvent {
   job_id: string;
   pr_id: number;
+  github_repo_id: number; // Add this
   event: PipelineEventType;
   data?: unknown;
   timestamp: string;

@@ -12,6 +12,14 @@ import { initSocketServer } from './socket';
 
 const logger = pino();
 
+function isPayloadTooLargeError(err: Error): boolean {
+  return (
+    ('type' in err && err.type === 'entity.too.large') ||
+    ('status' in err && err.status === 413) ||
+    ('statusCode' in err && err.statusCode === 413)
+  );
+}
+
 const app = express();
 
 app.disable('x-powered-by');
@@ -72,6 +80,12 @@ app.use((_req, res) => {
 
 app.use(
   (err: Error, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    if (isPayloadTooLargeError(err)) {
+      logger.warn({ trace_id: req.trace_id }, 'request_payload_too_large');
+      res.status(413).json({ error: 'payload_too_large' });
+      return;
+    }
+
     logger.error({ trace_id: req.trace_id, err }, 'unhandled_error');
     res.status(500).json({ error: 'internal_error' });
   },
