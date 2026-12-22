@@ -18,6 +18,8 @@ import type { GitHubPullRequestWebhook, PrJob } from './types';
 
 const logger = pino({ name: 'webhook' });
 
+class WebhookProcessingTimeoutError extends Error {}
+
 const WebhookPayloadSchema = z.object({
   action: z.string(),
   repository: z.object({
@@ -79,6 +81,12 @@ webhookRouter.post(
     ) {
       logger.warn({ trace_id: traceId }, 'webhook_signature_invalid');
       res.status(401).json({ error: 'invalid_signature' });
+      return;
+    }
+
+    if (!githubEvent || githubEvent.trim().length === 0) {
+      logger.warn({ trace_id: traceId }, 'webhook_event_header_invalid');
+      res.status(400).json({ error: 'invalid_event' });
       return;
     }
 
@@ -164,59 +172,104 @@ webhookRouter.post(
       repo_name: payload.repository.full_name,
     };
 
-    enqueueGitHubDelivery(deliveryId, job)
-      .then(async (enqueued) => {
-        // Duplicate delivery: acknowledge it without processing again.
-        if (!enqueued) {
-          logger.info(
-            {
-              trace_id: traceId,
-              delivery_id: deliveryId,
-            },
-            'webhook_duplicate_delivery',
-          );
+    const deadlineAt = Date.now() + config.webhookProcessingTimeoutMs;
+    let deadlineExpired = false;
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
 
-          res.status(200).json({ status: 'duplicate' });
+    // A sent Redis command may settle late; do not let it advance the pipeline.
+    const assertWithinDeadline = () => {
+      if (deadlineExpired || Date.now() >= deadlineAt) {
+        deadlineExpired = true;
+        throw new WebhookProcessingTimeoutError();
+      }
+    };
+
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      timeoutTimer = setTimeout(() => {
+        deadlineExpired = true;
+        reject(new WebhookProcessingTimeoutError());
+      }, config.webhookProcessingTimeoutMs);
+    });
+
+    const processDelivery = async () => {
+      const enqueueResult = await enqueueGitHubDelivery(deliveryId, rawBody, job);
+      assertWithinDeadline();
+
+      if (enqueueResult !== 'enqueued') {
+        if (enqueueResult === 'replay_detected') {
+          logger.warn(
+            { trace_id: traceId, delivery_id: deliveryId },
+            'webhook_replay_detected',
+          );
+          res.status(409).json({ error: 'replay_detected' });
           return;
         }
 
+        // Duplicate delivery: acknowledge it without processing again.
         logger.info(
           {
             trace_id: traceId,
-            job_id: job.job_id,
-            pr: payload.pull_request.number,
+            delivery_id: deliveryId,
           },
-          'webhook_job_enqueued',
+          'webhook_duplicate_delivery',
         );
 
-        const event = {
-          job_id: job.job_id,
-          pr_id: payload.pull_request.number,
-          event: 'PR_QUEUED',
-          timestamp: new Date().toISOString(),
-        } as const;
+        res.status(200).json({ status: 'duplicate' });
+        return;
+      }
 
-        try {
-          await publishAgentEvent(event);
-        } catch (err) {
-          logger.error(
-            { trace_id: traceId, err },
-            'webhook_publish_event_failed',
-          );
+      logger.info(
+        {
+          trace_id: traceId,
+          job_id: job.job_id,
+          pr: payload.pull_request.number,
+        },
+        'webhook_job_enqueued',
+      );
+
+      const event = {
+        job_id: job.job_id,
+        pr_id: payload.pull_request.number,
+        github_repo_id: payload.repository.id,
+        event: 'PR_QUEUED',
+        timestamp: new Date().toISOString(),
+      } as const;
+
+      try {
+        await publishAgentEvent(event);
+      } catch {
+        assertWithinDeadline();
+        logger.error(
+          { trace_id: traceId },
+          'webhook_publish_event_failed',
+        );
+      }
+
+      assertWithinDeadline();
+      res.status(202).json({
+        status: 'accepted',
+        job_id: job.job_id,
+        pr_number: payload.pull_request.number,
+      });
+    };
+
+    void Promise.race([processDelivery(), timeoutPromise])
+      .catch((err: unknown) => {
+        if (deadlineExpired || err instanceof WebhookProcessingTimeoutError) {
+          logger.warn({ trace_id: traceId }, 'webhook_processing_timeout');
+          if (!res.headersSent) {
+            res.status(504).json({ error: 'webhook_timeout' });
+          }
+          return;
         }
 
-        res.status(202).json({
-          status: 'accepted',
-          job_id: job.job_id,
-          pr_number: payload.pull_request.number,
-        });
+        logger.error({ trace_id: traceId }, 'webhook_processing_failed');
+        if (!res.headersSent) {
+          res.status(500).json({ error: 'enqueue_failed' });
+        }
       })
-      .catch((err) => {
-        logger.error(
-          { trace_id: traceId, err },
-          'webhook_enqueue_failed',
-        );
-        res.status(500).json({ error: 'enqueue_failed' });
+      .finally(() => {
+        if (timeoutTimer) clearTimeout(timeoutTimer);
       });
   },
 );
