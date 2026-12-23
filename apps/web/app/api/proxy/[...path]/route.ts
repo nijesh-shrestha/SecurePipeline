@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { SESSION_COOKIE_NAME } from '@/lib/auth';
 import { serverConfig } from '@/lib/config';
+import { hasValidOrigin } from '@/lib/csrf';
 
 /**
  * Generic reverse proxy to the backend services.
@@ -25,6 +27,10 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ path: stri
 }
 
 async function handle(req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
+  if (req.method === 'POST' && !hasValidOrigin(req)) {
+    return NextResponse.json({ error: 'invalid_origin' }, { status: 403 });
+  }
+
   const { path } = await ctx.params;
   const [svc, ...rest] = path;
   const base = SERVICES[svc];
@@ -35,11 +41,18 @@ async function handle(req: NextRequest, ctx: { params: Promise<{ path: string[] 
   const url = new URL(req.nextUrl);
   const target = `${base}/${rest.join('/')}?${url.searchParams.toString()}`;
 
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  const sessionToken =
+    svc === 'agent' ? req.cookies.get(SESSION_COOKIE_NAME)?.value : undefined;
+  if (sessionToken) {
+    headers.Cookie = `${SESSION_COOKIE_NAME}=${sessionToken}`;
+  }
+
   const init: RequestInit = {
     method: req.method,
-    headers: {
-      'Content-Type': 'application/json',
-    },
+    headers,
     cache: 'no-store',
   };
   if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH') {

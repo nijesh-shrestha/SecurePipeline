@@ -1,34 +1,41 @@
+
 import { NextResponse, type NextRequest } from 'next/server';
-import { isValidToken, TOKEN_COOKIE } from '@/lib/auth';
+import { validateSession } from '@/lib/auth';
+import { SESSION_COOKIE_NAME } from '@/lib/auth';
 
 const PUBLIC_PATHS = [
   '/login',
+  '/register',
+  '/verify-email',
   '/api/auth/login',
+  '/api/auth/register',
+  '/api/auth/verify-email',
+  '/api/auth/logout',
   '/api/healthz',
   '/api/runtime-config',
-];  
+];
 
-export function middleware(req: NextRequest) {
+export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
 
-  // Static assets and Next internals pass through.
-  if (pathname.startsWith('/_next') || pathname.startsWith('/favicon')) {
-    return NextResponse.next();
-  }
+  const isPublic = PUBLIC_PATHS.some(
+    (path) => pathname === path || pathname.startsWith(`${path}/`),
+  );
 
-  // Token cookie (shared secret), readable from the request headers.
-  const token = req.cookies.get(TOKEN_COOKIE)?.value;
+  const cookie = req.cookies.get(SESSION_COOKIE_NAME)?.value;
+  const authenticated = cookie
+    ? await validateSession(`${SESSION_COOKIE_NAME}=${cookie}`)
+    : false;
 
-  if (PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(`${p}/`))) {
-    // Already authenticated users skip the login page.
-    if (isValidToken(token) && pathname.startsWith('/login')) { 
+  if (isPublic) {
+    if (authenticated && ['/login', '/register'].includes(pathname)) {
       return NextResponse.redirect(new URL('/', req.url));
     }
+
     return NextResponse.next();
   }
 
-  // Everything else requires a valid token.
-  if (!isValidToken(token)) {
+  if (!authenticated) {
     const login = new URL('/login', req.url);
     login.searchParams.set('next', pathname);
     return NextResponse.redirect(login);

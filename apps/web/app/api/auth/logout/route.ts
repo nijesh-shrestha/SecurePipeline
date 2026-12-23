@@ -2,8 +2,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { serverConfig } from '@/lib/config';
 import { clearAuthCookie } from '@/lib/auth';
+import { hasValidOrigin } from '@/lib/csrf';
 
 export async function POST(req: NextRequest) {
+  if (!hasValidOrigin(req)) {
+    return NextResponse.json(
+      { error: 'invalid_origin' },
+      { status: 403 },
+    );
+  }
   const cookie = req.headers.get('cookie') ?? '';
 
   try {

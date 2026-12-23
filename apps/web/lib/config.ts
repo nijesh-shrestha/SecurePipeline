@@ -6,5 +6,4 @@
 export const serverConfig = {
   agentServiceUrl: process.env.AGENT_SERVICE_URL ?? 'http://localhost:8000',
   gatewayUrl: process.env.GATEWAY_URL ?? 'http://localhost:4000',
-  nextAuthSecret: process.env.NEXTAUTH_SECRET ?? '',
 } as const;

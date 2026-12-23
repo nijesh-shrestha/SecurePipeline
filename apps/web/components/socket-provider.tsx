@@ -11,7 +11,6 @@ import {
   type ReactNode,
 } from 'react';
 import { io, type Socket } from 'socket.io-client';
-import { getClientToken } from '@/lib/auth';
 import type { AgentEvent } from '@/lib/types';
 
 type ConnectionState = 'connecting' | 'connected' | 'disconnected';
@@ -52,7 +51,7 @@ export function SocketProvider({ children }: { children: ReactNode }) {
         socket = io(runtimeConfig.socketUrl, {
           path: '/events',
           transports: ['websocket', 'polling'],
-          auth: { apiKey: getClientToken() },
+          withCredentials: true,
         });
 
         socketRef.current = socket;

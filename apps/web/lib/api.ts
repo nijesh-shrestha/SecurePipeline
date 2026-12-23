@@ -7,6 +7,8 @@
  * proxy at `/api/proxy/*` to avoid browser CORS.
  */
 import { serverConfig } from './config';
+import { SESSION_COOKIE_NAME } from './auth';
+import { cookies } from 'next/headers';
 import type {
   QueueMetrics,
   RagHit,
@@ -18,8 +20,15 @@ import type {
 } from './types';
 
 async function agent<T>(path: string, init?: RequestInit): Promise<T> {
+  const sessionToken = (await cookies()).get(SESSION_COOKIE_NAME)?.value;
+  const headers = new Headers(init?.headers);
+  if (sessionToken) {
+    headers.set('Cookie', `${SESSION_COOKIE_NAME}=${sessionToken}`);
+  }
+
   const res = await fetch(`${serverConfig.agentServiceUrl}${path}`, {
     ...init,
+    headers,
     cache: 'no-store',
   });
   if (!res.ok) {
