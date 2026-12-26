@@ -2,6 +2,7 @@ import { notFound } from 'next/navigation';
 import Link from 'next/link';
 import { listRepositories, listReports } from '@/lib/api';
 import { StatusBadge } from '@/components/status-badge';
+import { RepositorySocketSubscription } from '@/components/socket-provider';
 
 interface Props {
   params: Promise<{ id: string }>;
@@ -32,6 +33,7 @@ export default async function RepositoryDetailPage({ params }: Props) {
 
   return (
     <>
+      <RepositorySocketSubscription githubRepoId={repo.github_repo_id} />
       <div className="report-header">
         <div>
           <h1>{repo.full_name}</h1>
@@ -55,15 +57,11 @@ export default async function RepositoryDetailPage({ params }: Props) {
           <div className="stat-label">Total scans</div>
         </div>
         <div className="stat">
-          <div className="stat-value">
-            {reports.filter((r) => r.status === 'COMPLETED').length}
-          </div>
+          <div className="stat-value">{reports.filter((r) => r.status === 'COMPLETED').length}</div>
           <div className="stat-label">Completed</div>
         </div>
         <div className="stat">
-          <div className="stat-value">
-            {reports.filter((r) => r.status === 'FAILED').length}
-          </div>
+          <div className="stat-value">{reports.filter((r) => r.status === 'FAILED').length}</div>
           <div className="stat-label">Failed</div>
         </div>
       </div>
@@ -99,7 +97,9 @@ export default async function RepositoryDetailPage({ params }: Props) {
                         {r.commit_sha.slice(0, 8)}
                       </code>
                     </td>
-                    <td><StatusBadge status={r.status} /></td>
+                    <td>
+                      <StatusBadge status={r.status} />
+                    </td>
                     <td>{r.vulnerabilities.length}</td>
                     <td>{(r.performance_issues ?? []).length}</td>
                     <td className="muted">

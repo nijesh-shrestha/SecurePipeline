@@ -102,6 +102,7 @@ export type PipelineEventType =
 export interface AgentEvent {
   job_id: string;
   pr_id: number;
+  github_repo_id: number;
   event: PipelineEventType;
   data?: unknown;
   timestamp: string;
