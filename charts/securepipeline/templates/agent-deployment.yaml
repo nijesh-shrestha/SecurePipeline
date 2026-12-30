@@ -18,6 +18,8 @@ spec:
         app.kubernetes.io/component: agent-service
     spec:
       {{- include "securepipeline.imagePullSecrets" . | nindent 6 }}
+      serviceAccountName: {{ include "securepipeline.serviceAccountName" (dict "ctx" . "component" "agent-service") }}
+      automountServiceAccountToken: false
       # Long enough for the worker to drain its current job on SIGTERM
       # (WORKER_SHUTDOWN_TIMEOUT_SECONDS defaults to 25s).
       terminationGracePeriodSeconds: 60
@@ -130,17 +132,19 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.secrets.existingSecret }}
                   key: POSTGRES_APP_PASSWORD
+            - name: REDIS_USERNAME
+              value: agent
             - name: REDIS_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.secrets.existingSecret }}
-                  key: REDIS_PASSWORD
+                  key: REDIS_AGENT_PASSWORD
 
             # Construct connection URLs using the injected credentials
             - name: DATABASE_URL
               value: "postgresql://securepipeline_app@{{ include "securepipeline.fullname" . }}-postgres:{{ .Values.postgres.port }}/devsecops_db"
             - name: REDIS_URL
-              value: "redis://:$(REDIS_PASSWORD)@{{ include "securepipeline.fullname" . }}-redis:{{ .Values.redis.port }}/0"
+              value: "redis://{{ include "securepipeline.fullname" . }}-redis:{{ .Values.redis.port }}/0"
           volumeMounts:
             - name: tmp
               mountPath: /tmp
