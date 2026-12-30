@@ -9,8 +9,29 @@
 #
 # NOTE:
 #   - Assumes the NGINX Ingress Controller is in namespace ingress-nginx.
-#   - Standard NetworkPolicy cannot restrict external HTTPS by hostname.
-#   - External API access from the Agent is intentionally not allowed yet.
+#   - The Gateway has NO external egress by design. Audited source
+#     (apps/gateway/src): the only outbound calls it makes are Redis (ioredis)
+#     and the in-cluster Agent Service (global fetch in socket.ts for
+#     /api/v1/auth/me and /api/v1/auth/repositories/{id}/access). GitHub calls
+#     the Gateway inbound; every GitHub API request is made by the Agent Service
+#     (apps/agent-service/app/github_client.py). Adding TCP/443 to the Gateway
+#     would therefore widen its reach for no functional reason, so policy 8
+#     deliberately stays cluster-internal.
+#   - The Agent needs outbound HTTPS to api.github.com, Google Gemini (LLM and
+#     embeddings), Groq and Resend. Policy 9a allows TCP/443 to public addresses
+#     only: every RFC1918/loopback/link-local/CGNAT range is excluded, so the
+#     agent can never reach the cluster network or the cloud metadata endpoint
+#     (169.254.169.254) even though it has internet egress.
+#   - FQDN / hostname-scoped policy IS NOT AVAILABLE here. The installed plugin
+#     is Calico OSS v3.33.0. Its policy CRD (networkpolicies.projectcalico.org)
+#     exposes only CIDR fields — "destination.nets ... restricts the rule to
+#     traffic that originates from (or terminates at) IP addresses in any of the
+#     given subnets" — and exposes no DNS/FQDN field; no DNS-aware policy CRD is
+#     installed. Native networking.k8s.io/v1 NetworkPolicy likewise only has
+#     ipBlock.cidr. So a TCP/443 rule means "any public IP on 443", NOT "only
+#     api.github.com". Real hostname control requires an egress proxy with an
+#     allowlist (or a CNI that supports FQDN policies, which Calico OSS does
+#     not). Policy 9a is the narrowest thing this cluster can express.
 
 ---
 # 1. Deny all ingress and egress unless another policy allows it.
@@ -127,6 +148,35 @@ spec:
           port: 8000
 
 ---
+# 5a. Allow Gateway -> Agent Service (ingress side of policy 8).
+#
+#     Additive to policy 5: NetworkPolicy rules are unioned, so this widens the
+#     Agent's ingress by exactly one pod selector and one port, and nothing else.
+#     Kept as a separate object rather than renaming policy 5, because renaming
+#     a policy leaves the old object behind on `kubectl apply` — the stale
+#     "web-only" rule would keep existing and the name would silently disagree
+#     with the YAML in git.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-gateway-to-agent
+  namespace: devsecops
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: agent-service
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: gateway
+      ports:
+        - protocol: TCP
+          port: 8000
+
+---
 # 6. Allow Web -> Agent and Gateway.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -182,7 +232,16 @@ spec:
           port: 6379
 
 ---
-# 8. Allow Gateway -> Redis egress.
+# 8. Allow Gateway -> Redis and -> Agent Service egress.
+#
+#     Redis: queue producer, publisher, webhook dedupe keys.
+#     Agent Service: Socket.io authentication / repository-authorisation
+#       callbacks (apps/gateway/src/socket.ts). Without this rule the Gateway's
+#       session validation fails closed with "authentication_unavailable" and
+#       every authenticated socket is rejected, so the dashboard cannot stream.
+#
+#     Deliberately NO ipBlock / internet egress: see the NOTE at the top of this
+#     file. The Gateway has no external dependency to reach.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -202,6 +261,14 @@ spec:
       ports:
         - protocol: TCP
           port: 6379
+
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: agent-service
+      ports:
+        - protocol: TCP
+          port: 8000
 
 ---
 # 9. Allow Agent -> Redis and PostgreSQL egress.
@@ -234,6 +301,58 @@ spec:
           port: 5432
 
 ---
+# 9a. Allow Agent -> public HTTPS APIs only (GitHub, Gemini, Groq, Resend).
+#     Private, loopback, link-local and CGNAT ranges are excluded so this cannot
+#     be used as a path into the cluster network or to cloud metadata services.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-agent-external-https
+  namespace: devsecops
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: agent-service
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+      ports:
+        - protocol: TCP
+          port: 443
+
+---
+# 9b. Allow the one-time postgres bootstrap Job -> PostgreSQL egress.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-postgres-bootstrap-egress
+  namespace: devsecops
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: postgres-bootstrap
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+
+---
 # 10. Allow Agent -> PostgreSQL ingress.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -251,6 +370,15 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/component: agent-service
+      ports:
+        - protocol: TCP
+          port: 5432
+
+    # One-time bootstrap Job (superuser role/extension provisioning).
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: postgres-bootstrap
       ports:
         - protocol: TCP
           port: 5432
