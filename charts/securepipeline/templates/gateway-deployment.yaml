@@ -18,6 +18,9 @@ spec:
         app.kubernetes.io/component: gateway
     spec:
       {{- include "securepipeline.imagePullSecrets" . | nindent 6 }}
+      serviceAccountName: {{ include "securepipeline.serviceAccountName" (dict "ctx" . "component" "gateway") }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -42,6 +45,17 @@ spec:
               value: {{ .Values.gateway.port | quote }}
             - name: NODE_ENV
               value: {{ .Values.global.environment | quote }}
+            - name: GITHUB_WEBHOOK_REPLAY_WINDOW_SECONDS
+              value: {{ .Values.gateway.webhookReplayWindowSeconds | quote }}
+            - name: GATEWAY_REDIS_COMMAND_TIMEOUT_MS
+              value: {{ .Values.gateway.redisCommandTimeoutMs | quote }}
+            - name: GITHUB_WEBHOOK_PROCESSING_TIMEOUT_MS
+              value: {{ .Values.gateway.webhookProcessingTimeoutMs | quote }}
+            - name: AGENT_SERVICE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "securepipeline.fullname" . }}-config
+                  key: AGENT_SERVICE_URL
             - name: SOCKET_CORS_ORIGIN
               valueFrom:
                 configMapKeyRef:
@@ -52,33 +66,36 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.secrets.existingSecret }}
                   key: GITHUB_WEBHOOK_SECRET
-            - name: NEXTAUTH_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.secrets.existingSecret }}
-                  key: NEXTAUTH_SECRET
+            - name: REDIS_USERNAME
+              value: gateway
             - name: REDIS_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.secrets.existingSecret }}
-                  key: REDIS_PASSWORD
+                  key: REDIS_GATEWAY_PASSWORD
             - name: REDIS_URL
-              value: "redis://:$(REDIS_PASSWORD)@{{ include "securepipeline.fullname" . }}-redis:{{ .Values.redis.port }}/0"
+              value: "redis://{{ include "securepipeline.fullname" . }}-redis:{{ .Values.redis.port }}/0"
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 24
           livenessProbe:
             httpGet:
               path: /healthz
               port: http
-            initialDelaySeconds: 10
             periodSeconds: 10
+            failureThreshold: 3
           readinessProbe:
             httpGet:
               path: /readyz
               port: http
-            initialDelaySeconds: 5
             periodSeconds: 5
+            failureThreshold: 3
           resources:
             {{- toYaml .Values.gateway.resources | nindent 12 }}
       volumes:

@@ -2,7 +2,11 @@ apiVersion: v2
 name: securepipeline
 description: Helm chart for SecurePipeline DevSecOps Platform
 type: application
-version: 0.1.0
+# 0.2.0: Phase 3 hardening — dedicated bootstrap Job for PostgreSQL roles and
+# extensions (superuser no longer in every agent pod), per-workload
+# ServiceAccounts with automountServiceAccountToken=false, startup probes,
+# bounded termination grace periods, digest-pinned datastore images.
+version: 0.2.0
 appVersion: "0.1.0"
 keywords:
   - devsecops

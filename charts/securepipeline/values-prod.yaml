@@ -3,6 +3,9 @@ global:
   environment: production
   urlScheme: https
 
+secrets:
+  createSecret: false
+
 gateway:
   replicas: 3
   resources:

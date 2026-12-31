@@ -18,6 +18,9 @@ spec:
         app.kubernetes.io/component: web
     spec:
       {{- include "securepipeline.imagePullSecrets" . | nindent 6 }}
+      serviceAccountName: {{ include "securepipeline.serviceAccountName" (dict "ctx" . "component" "web") }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -42,6 +45,8 @@ spec:
               value: {{ .Values.web.port | quote }}
             - name: NEXTAUTH_URL
               value: "{{ .Values.global.urlScheme }}://{{ .Values.web.ingress.host }}"
+            - name: APP_ORIGIN
+              value: "{{ .Values.global.urlScheme }}://{{ .Values.web.ingress.host }}"
             - name: NEXT_PUBLIC_SOCKET_URL
               valueFrom:
                 configMapKeyRef:
@@ -65,18 +70,24 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+          startupProbe:
+            httpGet:
+              path: /api/healthz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 24
           livenessProbe:
             httpGet:
-              path: /
+              path: /api/healthz
               port: http
-            initialDelaySeconds: 15
             periodSeconds: 15
+            failureThreshold: 3
           readinessProbe:
             httpGet:
-              path: /
+              path: /api/healthz
               port: http
-            initialDelaySeconds: 10
             periodSeconds: 10
+            failureThreshold: 3
           resources:
             {{- toYaml .Values.web.resources | nindent 12 }}
       volumes:

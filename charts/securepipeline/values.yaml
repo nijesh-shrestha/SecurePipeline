@@ -17,7 +17,6 @@ secrets:
   existingSecret: securepipeline-secrets
   gateway:
     githubWebhookSecret: "replace-me-webhook-secret"
-    nextAuthSecret: "replace-me-nextauth-secret"
   agent:
     geminiApiKey: "replace-me-gemini"
     groqApiKey: "replace-me-groq"
@@ -26,12 +25,15 @@ secrets:
       -----BEGIN RSA PRIVATE KEY-----
       REPLACE_ME
       -----END RSA PRIVATE KEY-----
+  web:
+    nextAuthSecret: "replace-me-nextauth-secret"
   postgres:
     password: "replace-me-pg-password"
     appPassword: "replace-me-pg-app-password"
     migrationPassword: "replace-me-pg-migration-password"
   redis:
-    password: "replace-me-redis-password"
+    gatewayPassword: "replace-me-redis-gateway-password"
+    agentPassword: "replace-me-redis-agent-password"
 
 image:
   pullPolicy: IfNotPresent
@@ -43,6 +45,9 @@ gateway:
   image:
     repository: gateway
   port: 4000
+  webhookReplayWindowSeconds: 600
+  redisCommandTimeoutMs: 1500
+  webhookProcessingTimeoutMs: 5000
   service:
     type: ClusterIP
   ingress:
@@ -145,7 +150,8 @@ redis:
   enabled: true
   image:
     repository: redis
-    tag: 7-alpine
+    tag: 7.4.11-alpine
+    digest: sha256:d9436322172a5b482c187bf1f363d3c4fea086fcca6b9c8a94de8f0f39ed3193
   port: 6379
   storage:
     size: 2Gi
